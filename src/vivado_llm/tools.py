@@ -1,0 +1,669 @@
+"""The tools an LLM agent calls.  Each is a plain function returning a JSON-able dict.
+
+`server.py` exposes them over MCP and `__main__.py` over a CLI, so the logic lives
+only here.  Failures the caller can fix come back as {"ok": false, "error": ...}.
+
+Long-running work (synthesis, implementation, simulation) runs as a background job:
+the tool waits `wait_seconds` and returns the finished result, or
+{"status": "running", "job_id": ...} to be polled with `job_status`.
+"""
+import functools
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Callable
+
+from . import parse, scripts, vivado
+from .config import (
+    BUILD_DIR, CONFIG_NAME, DEFAULTS, IDENT, SIM_TIME, Project, ToolError, inside,
+    resolve_project_dir, tcl_safe, validate, workspace_root,
+)
+from .jobs import MANAGER, Job, Step, new_id
+
+TOOLS: dict[str, Callable] = {}
+DEFAULT_WAIT = 45
+MAX_FILE_BYTES = 1_000_000
+PASS_RE = r"\bPASS(ED)?\b"
+FAIL_RE = r"\bFAIL(ED)?\b|\bERROR\b|\bFatal\b|Assertion violation"
+KEY_RESOURCES = {
+    "Slice LUTs", "Slice Registers", "CLB LUTs", "CLB Registers", "LUT as Logic",
+    "Block RAM Tile", "DSPs", "Bonded IOB",
+}
+
+
+def tool(fn: Callable) -> Callable:
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ToolError as e:
+            return {"ok": False, "error": str(e)}
+
+    TOOLS[fn.__name__] = wrapper
+    return wrapper
+
+
+# ------------------------------------------------------------------ helpers
+def _file_in_project(p_root: Path, rel: str, allow_build: bool) -> Path:
+    if not rel or Path(rel).is_absolute() or "\x00" in rel:
+        raise ToolError(f"path {rel!r} must be a non-empty path relative to the project.")
+    target = (p_root / rel).resolve()
+    if not inside(target, p_root):
+        raise ToolError(f"path {rel!r} escapes the project directory.")
+    if not allow_build and inside(target, p_root / BUILD_DIR):
+        raise ToolError(f"{BUILD_DIR}/ holds generated output; write sources elsewhere (e.g. src/).")
+    return target
+
+
+def _write_script(p: Project, name: str, text: str) -> Path:
+    d = p.build / "scripts"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / name
+    f.write_text(text)
+    tcl_safe(f)
+    return f
+
+
+def _base(p: Project, job: Job, require_marker: bool) -> tuple[str, dict[str, Any]]:
+    text = job.log_path.read_text(errors="replace") if job.log_path.exists() else ""
+    msgs = parse.parse_messages(text, p.root)
+    completed = job.status == "succeeded" and (not require_marker or "@@DONE" in text)
+    ok = completed and not msgs["counts"]["errors"]
+    res: dict[str, Any] = {
+        "ok": ok, "job_id": job.id, "status": job.status,
+        "elapsed_seconds": job.elapsed, "log": p.rel(job.log_path), "messages": msgs,
+    }
+    if job.status == "timeout":
+        res["error"] = "Timed out and was killed. Raise timeout_seconds or simplify the design."
+    elif job.status == "succeeded" and not completed:
+        res["error"] = "The tool exited without reporting completion; see log_tail."
+    if not ok:
+        res["log_tail"] = parse.tail(text, 40)
+    return text, res
+
+
+def _running(job: Job) -> dict[str, Any]:
+    text = job.log_path.read_text(errors="replace") if job.log_path.exists() else ""
+    steps = re.findall(r"^@@STEP (\S+)", text, re.M)
+    return {
+        "ok": True, "status": "running", "job_id": job.id, "kind": job.kind,
+        "elapsed_seconds": job.elapsed, "stages_completed": parse.stages_done(text),
+        "current_step": steps[-1] if steps else None, "log_tail": parse.tail(text, 8),
+        "hint": "Still running. Call job_status(job_id, wait_seconds=...) to wait for it.",
+    }
+
+
+def _await(job: Job, wait: float) -> dict[str, Any]:
+    job.done.wait(max(0.0, min(float(wait), 600.0)))
+    return job.result if job.done.is_set() and job.result is not None else _running(job)
+
+
+def _launch(p: Project, kind: str, steps: list[Step], finalize: Callable[[Job], dict], timeout: float, wait: float) -> dict:
+    jid = new_id()
+    job = Job(
+        id=jid, kind=kind, project_root=p.root, steps=steps, timeout=float(timeout),
+        log_path=p.build / "logs" / f"{kind}-{jid}.log", finalize=finalize,
+    )
+    try:
+        MANAGER.start(job)
+    except RuntimeError as busy:
+        raise ToolError(f"Job {busy} is already running for this project. Poll job_status or cancel_job first.")
+    return _await(job, wait)
+
+
+def _results(p: Project) -> dict[str, Any]:
+    """Headline numbers from whatever reports the last build produced."""
+    out: dict[str, Any] = {}
+    for stage in ("synth", "route"):
+        f = p.reports / f"{stage}_utilization.rpt"
+        if f.is_file():
+            util = parse.parse_utilization(f.read_text(errors="replace"))
+            out[f"{stage}_utilization"] = {k: v for k, v in util.items() if k in KEY_RESOURCES}
+    for stage in ("route", "synth"):
+        f = p.reports / f"{stage}_timing_summary.rpt"
+        if f.is_file():
+            out["timing"] = {"stage": stage, **parse.parse_timing_summary(f.read_text(errors="replace"))}
+            break
+    f = p.reports / "route_power.rpt"
+    if f.is_file():
+        out["power"] = parse.parse_power(f.read_text(errors="replace"))
+    return out
+
+
+def _clear_outputs(p: Project) -> None:
+    shutil.rmtree(p.reports, ignore_errors=True)
+    for pat in ("*.dcp", "*.bit"):
+        for f in p.build.glob(pat):
+            f.unlink()
+
+
+# --------------------------------------------------------------- environment
+@tool
+def environment_info() -> dict:
+    """Report whether Vivado is installed and usable, its version, and the workspace directory.
+
+    Call this first. If Vivado is not found, tell the user to install it or set VIVADO_BIN.
+    """
+    info: dict[str, Any] = {"ok": True, "workspace": str(workspace_root()), "running_jobs": [
+        {"job_id": j.id, "kind": j.kind} for j in MANAGER._jobs.values() if not j.done.is_set()
+    ]}
+    try:
+        exe = vivado.find_vivado()
+    except ToolError as e:
+        return {**info, "vivado_found": False, "problem": str(e)}
+    info.update(vivado_found=True, vivado=str(exe))
+    try:
+        r = subprocess.run([str(exe), "-version"], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        info["version"] = (r.stdout.strip().splitlines() or [""])[0]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        info["version_error"] = repr(e)
+    return info
+
+
+@tool
+def list_parts(pattern: str = "xc7a35t*", limit: int = 50) -> dict:
+    """Search Vivado's device list. `pattern` is a glob such as 'xc7a*csg324*' or 'xczu*'.
+
+    The part names returned go into fpga.json's "part" field (e.g. xc7a35ticsg324-1L).
+    Starts Vivado, so it takes several seconds.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_\-*?]+", pattern):
+        raise ToolError("pattern may only contain letters, digits, _ - * ?")
+    with tempfile.TemporaryDirectory() as d:
+        script = Path(d) / "parts.tcl"
+        script.write_text(scripts.parts_tcl(pattern))
+        try:
+            r = subprocess.run(vivado.vivado_argv(script), cwd=d, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise ToolError("Vivado did not answer within 300 s.")
+    parts = re.findall(r"^@@PART (\S+)", r.stdout, re.M)
+    if r.returncode != 0 and not parts:
+        raise ToolError("Vivado failed: " + " | ".join(parse.tail(r.stdout, 5)))
+    return {"ok": True, "count": len(parts), "parts": parts[:limit], "truncated": len(parts) > limit}
+
+
+# ------------------------------------------------------------ project / files
+_TEMPLATE_TOP = """module top #(parameter WIDTH = 8) (
+    input  wire             clk,
+    input  wire             rst,
+    input  wire             en,
+    output reg  [WIDTH-1:0] count
+);
+    always @(posedge clk) begin
+        if (rst)     count <= {WIDTH{1'b0}};
+        else if (en) count <= count + 1'b1;
+    end
+endmodule
+"""
+_TEMPLATE_TB = """`timescale 1ns/1ps
+module tb;
+    reg clk = 0, rst = 1, en = 0;
+    wire [7:0] count;
+    integer errors = 0;
+    top dut (.clk(clk), .rst(rst), .en(en), .count(count));
+    always #5 clk = ~clk;
+    initial begin
+        repeat (3) @(posedge clk);
+        rst <= 0; en <= 1;
+        repeat (10) @(posedge clk);
+        @(negedge clk);
+        if (count !== 8'd10) begin
+            $display("FAIL: count=%0d, expected 10", count);
+            errors = errors + 1;
+        end
+        if (errors == 0) $display("PASS: all checks passed");
+        $finish;
+    end
+endmodule
+"""
+_TEMPLATE_XDC = "create_clock -period 10.000 -name clk [get_ports clk]\n"
+
+
+@tool
+def project_init(project: str, part: str = "", top: str = "top", template: str = "empty", overwrite: bool = False) -> dict:
+    """Create a project directory with fpga.json and src/, tb/, constraints/ folders.
+
+    `project` is a directory path relative to the workspace. `template`: 'empty', or 'counter'
+    (a working 8-bit counter + self-checking testbench + clock constraint, synthesised
+    out-of-context so it needs no pin assignments; good for checking the toolchain).
+    """
+    if template not in ("empty", "counter"):
+        raise ToolError("template must be 'empty' or 'counter'")
+    root = resolve_project_dir(project)
+    cfg_path = root / CONFIG_NAME
+    if cfg_path.exists() and not overwrite:
+        raise ToolError(f"{cfg_path} already exists. Use set_config to change it, or overwrite=true.")
+    name = re.sub(r"[^A-Za-z0-9_]", "_", root.name) or "design"
+    if not IDENT.match(name):
+        name = "d_" + name
+    cfg: dict[str, Any] = {"name": name, "part": part or ("xc7a35ticsg324-1L" if template == "counter" else ""), "top": top}
+    if template == "counter":
+        cfg.update(top="top", out_of_context=True)
+    validate({**DEFAULTS, **cfg})
+    for d in ("src", "tb", "constraints"):
+        (root / d).mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+    files = [CONFIG_NAME]
+    if template == "counter":
+        for rel, text in (("src/top.v", _TEMPLATE_TOP), ("tb/tb.v", _TEMPLATE_TB), ("constraints/clock.xdc", _TEMPLATE_XDC)):
+            (root / rel).write_text(text)
+            files.append(rel)
+    return {"ok": True, "project": str(root), "files": files, "next": "write_file the HDL into src/, tb/, constraints/, then check_syntax / simulate / build."}
+
+
+@tool
+def get_config(project: str = "") -> dict:
+    """Return the effective fpga.json (defaults filled in) and the files its globs currently match."""
+    p = Project.load(project)
+    ss, sim = p.design_files(), p.sim_files()
+    cons, _ = p.constraint_files()
+    tb, _ = p.expand(p.cfg["sim_sources"])
+    warnings = []
+    if not p.cfg["part"]:
+        warnings.append("'part' is empty: set it (see list_parts) before synthesis.")
+    if not ss:
+        warnings.append("No design sources match 'sources'.")
+    if not tb:
+        warnings.append("No testbench files match 'sim_sources'.")
+    if not cons and not p.cfg["out_of_context"]:
+        warnings.append("No .xdc constraints: pins and clocks are unconstrained, so a bitstream will not be usable.")
+    return {
+        "ok": True, "config": p.cfg, "warnings": warnings,
+        "design_sources": [p.rel(f) for f in ss.ordered],
+        "testbench_sources": [p.rel(f) for f in tb],
+        "constraints": [p.rel(f) for f in cons],
+        "include_dirs": [p.rel(d) for d in ss.include_dirs],
+    }
+
+
+@tool
+def set_config(project: str, updates: dict[str, Any]) -> dict:
+    """Merge `updates` into fpga.json (validated). A value of null resets that key to its default.
+
+    Keys: name, part, top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
+    generics, defines, out_of_context, directives {synth,opt,place,phys_opt,route}, phys_opt,
+    flatten_hierarchy, jobs, sim_unisim.
+    """
+    root = resolve_project_dir(project)
+    Project.load(project)  # also checks the existing file is sane
+    cfg_path = root / CONFIG_NAME
+    raw = json.loads(cfg_path.read_text())
+    for k, v in updates.items():
+        if v is None:
+            raw.pop(k, None)
+        else:
+            raw[k] = v
+    unknown = sorted(set(raw) - set(DEFAULTS))
+    if unknown:
+        raise ToolError(f"Unknown keys {unknown}. Valid keys: {sorted(DEFAULTS)}")
+    validate({**DEFAULTS, **raw})
+    cfg_path.write_text(json.dumps(raw, indent=2) + "\n")
+    return {"ok": True, "config": {**DEFAULTS, **raw}}
+
+
+@tool
+def write_file(project: str, path: str, content: str) -> dict:
+    """Create or overwrite a file (HDL, .xdc, memory init, ...) at `path` relative to the project.
+
+    Not allowed inside build/. Typical locations: src/*.v|sv|vhd, tb/*, constraints/*.xdc.
+    """
+    p_root = resolve_project_dir(project)
+    if len(content.encode()) > MAX_FILE_BYTES:
+        raise ToolError(f"File larger than {MAX_FILE_BYTES} bytes.")
+    target = _file_in_project(p_root, path, allow_build=False)
+    tcl_safe(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    return {"ok": True, "path": str(target.relative_to(p_root)), "bytes": len(content.encode())}
+
+
+@tool
+def read_file(project: str, path: str, max_chars: int = 20000) -> dict:
+    """Read a text file in the project, including build/reports/* and build/logs/*."""
+    p_root = resolve_project_dir(project)
+    target = _file_in_project(p_root, path, allow_build=True)
+    if not target.is_file():
+        raise ToolError(f"{path} does not exist.")
+    data = target.read_bytes()
+    if b"\x00" in data[:4096]:
+        raise ToolError(f"{path} is a binary file.")
+    text, truncated = parse.clip(data.decode(errors="replace"), max_chars)
+    return {"ok": True, "path": path, "content": text, "truncated": truncated}
+
+
+@tool
+def list_files(project: str = "", limit: int = 200) -> dict:
+    """List the files in the project (generated build output is summarised, not listed)."""
+    root = resolve_project_dir(project)
+    if not root.is_dir():
+        raise ToolError(f"{root} does not exist.")
+    files = []
+    for f in sorted(root.rglob("*")):
+        rel = f.relative_to(root)
+        if not f.is_file() or inside(f, root / BUILD_DIR) and rel.parts[1:2] not in (("reports",), ("logs",)) and f.suffix not in (".bit", ".dcp"):
+            continue
+        if any(part in ("xsim.dir", ".Xil", ".git") for part in rel.parts):
+            continue
+        files.append({"path": str(rel), "bytes": f.stat().st_size})
+    return {"ok": True, "files": files[:limit], "truncated": len(files) > limit}
+
+
+@tool
+def clean(project: str = "") -> dict:
+    """Delete the project's build/ directory (checkpoints, reports, logs, bitstream). Sources are untouched."""
+    p = Project.load(project)
+    if MANAGER.running_for(p.root):
+        raise ToolError("A job is running for this project; cancel_job it first.")
+    shutil.rmtree(p.build, ignore_errors=True)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------- checks & flows
+@tool
+def check_syntax(project: str = "", include_testbench: bool = False, wait_seconds: float = DEFAULT_WAIT) -> dict:
+    """Fast compile-only check of the HDL with xvlog/xvhdl (seconds). Errors include file and line.
+
+    Catches syntax and many semantic errors but not elaboration problems such as unresolved
+    modules or port mismatches; `build(until='rtl')` elaborates the whole design.
+    """
+    p = Project.load(project)
+    ss = p.sim_files() if include_testbench else p.design_files()
+    if not ss:
+        raise ToolError("No HDL sources matched. Write files with write_file or fix 'sources' in fpga.json.")
+    lint = p.build / "lint"
+    shutil.rmtree(lint, ignore_errors=True)
+    lint.mkdir(parents=True)
+    steps = scripts.compile_steps(p, ss, vivado.find_tool, lint)
+
+    def finalize(job: Job) -> dict:
+        _, res = _base(p, job, require_marker=False)
+        res["files_checked"] = [p.rel(f) for f in ss.ordered]
+        return res
+
+    return _launch(p, "lint", steps, finalize, 300, wait_seconds)
+
+
+@tool
+def simulate(
+    project: str = "", top: str = "", run_for: str = "", pass_regex: str = PASS_RE, fail_regex: str = FAIL_RE,
+    timeout_seconds: float = 600, wait_seconds: float = DEFAULT_WAIT,
+) -> dict:
+    """Compile, elaborate and run a testbench in the Vivado simulator (xsim) in batch mode.
+
+    The testbench must print something matching `pass_regex` (default: PASS / PASSED) when it
+    succeeds and something matching `fail_regex` (default: FAIL, ERROR, Fatal, assertion
+    violations) when it does not, and should call $finish. `verdict` is pass | fail | no_verdict.
+    `run_for` like '10 us' limits simulated time (default: run until the testbench finishes).
+    Set sim_unisim=true in fpga.json when simulating Xilinx primitives.
+    """
+    p = Project.load(project)
+    top = top or p.cfg["sim_top"]
+    if not IDENT.match(top):
+        raise ToolError("top must be a module name")
+    if run_for and not SIM_TIME.match(run_for):
+        raise ToolError("run_for must look like '500 ns' (units fs ps ns us ms s)")
+    for rx in (pass_regex, fail_regex):
+        try:
+            re.compile(rx)
+        except re.error as e:
+            raise ToolError(f"invalid regex {rx!r}: {e}")
+    if not p.expand(p.cfg["sim_sources"])[0]:
+        raise ToolError(f"No testbench files match {p.cfg['sim_sources']}. Write one into tb/ (write_file).")
+    ss = p.sim_files()
+    sim_dir = p.build / "sim"
+    shutil.rmtree(sim_dir, ignore_errors=True)
+    sim_dir.mkdir(parents=True)
+    steps, batch = scripts.sim_steps(p, ss, top, run_for or None, vivado.find_tool, vivado.install_root(), sim_dir)
+    (sim_dir / "vl_run.tcl").write_text(batch)
+
+    def finalize(job: Job) -> dict:
+        text, res = _base(p, job, require_marker=False)
+        sim = parse.parse_sim(text, pass_regex, fail_regex)
+        res.update(sim)
+        res["ok"] = res["ok"] and sim["verdict"] == "pass"
+        res["output_tail"] = parse.tail(text.rsplit("@@STEP xsim", 1)[-1], 30)
+        return res
+
+    return _launch(p, "sim", steps, finalize, timeout_seconds, wait_seconds)
+
+
+@tool
+def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
+    """Run the Vivado flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'impl' (place & route), 'bitstream'.
+
+    Returns errors/warnings with file:line, resource utilisation, timing (wns, timing_met) and power.
+    Implementation can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...).
+    Timing is only analysed if the .xdc files define clocks (create_clock).
+    """
+    p = Project.load(project)
+    tcl = scripts.build_tcl(p, p.design_files(), until)
+    _clear_outputs(p)
+    script = _write_script(p, f"build_{until}.tcl", tcl)
+    steps = [Step("vivado", vivado.vivado_argv(script), p.build)]
+
+    def finalize(job: Job) -> dict:
+        text, res = _base(p, job, require_marker=True)
+        res["stages_completed"] = parse.stages_done(text)
+        res["results"] = _results(p)
+        res["artifacts"] = sorted(p.rel(f) for pat in ("*.bit", "*.dcp") for f in p.build.glob(pat))
+        timing = res["results"].get("timing", {})
+        if res["ok"] and timing.get("timing_met") is False:
+            res["hint"] = "Build finished but timing is NOT met (negative WNS). Use get_report kind=timing_paths, then fix RTL, relax the clock, or set directives."
+        return res
+
+    return _launch(p, "build", steps, finalize, timeout_seconds, wait_seconds)
+
+
+_PARSERS: dict[str, Callable[[str], Any]] = {
+    "utilization": parse.parse_utilization, "timing_summary": parse.parse_timing_summary,
+    "power": parse.parse_power, "drc": parse.parse_drc, "route_status": parse.parse_route_status,
+}
+
+
+@tool
+def get_report(
+    project: str = "", kind: str = "utilization", stage: str = "route", n: int = 10, delay_type: str = "max",
+    regenerate: bool = False, max_chars: int = 6000, wait_seconds: float = DEFAULT_WAIT,
+) -> dict:
+    """Get a Vivado report for a finished build: parsed numbers where possible plus the (clipped) text.
+
+    kind: utilization, utilization_hier, timing_summary, timing_paths, power, drc, methodology, cdc,
+    clocks, clock_interaction, high_fanout, control_sets, io, route_status.
+    stage: 'synth' (post-synthesis) or 'route' (post-implementation).
+    n: number of paths / nets. Reports the build already produced are returned instantly;
+    others are generated from the checkpoint (set regenerate=true after changing n or delay_type).
+    """
+    p = Project.load(project)
+    if stage not in ("synth", "route"):
+        raise ToolError("stage must be 'synth' or 'route'")
+    if kind == "route_status" and stage != "route":
+        raise ToolError("route_status exists only for stage='route'")
+    name = "route_status" if kind == "route_status" else f"{stage}_{kind}"
+    out = p.reports / f"{name}.rpt"
+
+    def result(extra: dict | None = None) -> dict:
+        text = out.read_text(errors="replace")
+        res: dict[str, Any] = {"ok": True, "kind": kind, "stage": stage, "file": p.rel(out), **(extra or {})}
+        if kind in _PARSERS:
+            res["parsed"] = _PARSERS[kind](text)
+        res["text"], res["truncated"] = parse.clip(text, max_chars)
+        return res
+
+    if out.is_file() and not regenerate:
+        return result()
+    dcp = p.build / ("post_synth.dcp" if stage == "synth" else "post_route.dcp")
+    if not dcp.is_file():
+        raise ToolError(f"{p.rel(dcp)} does not exist. Run build(until='{'synth' if stage == 'synth' else 'impl'}') first.")
+    p.reports.mkdir(parents=True, exist_ok=True)
+    script = _write_script(p, f"report_{name}.tcl", scripts.report_tcl(p, dcp, kind, out, n, delay_type))
+    steps = [Step("vivado", vivado.vivado_argv(script), p.build)]
+
+    def finalize(job: Job) -> dict:
+        _, res = _base(p, job, require_marker=True)
+        return result({"job_id": job.id}) if res["ok"] and out.is_file() else res
+
+    return _launch(p, "report", steps, finalize, 1800, wait_seconds)
+
+
+@tool
+def run_tcl(project: str, tcl: str, checkpoint: str = "", timeout_seconds: float = 1800, wait_seconds: float = DEFAULT_WAIT) -> dict:
+    """Escape hatch: run your own Vivado Tcl in batch mode, cwd = <project>/build.
+
+    checkpoint: '' (fresh session), 'synth' or 'route' to open that checkpoint first, so Tcl such as
+    `report_timing -from [get_cells x*]` or `get_property SLICE_X [get_cells y]` works on the design.
+    Output is returned in `output`. WARNING: Tcl can run arbitrary programs (`exec`); set
+    VIVADO_LLM_DISABLE_RUN_TCL=1 to turn this tool off.
+    """
+    import os
+
+    if os.environ.get("VIVADO_LLM_DISABLE_RUN_TCL"):
+        raise ToolError("run_tcl is disabled on this server (VIVADO_LLM_DISABLE_RUN_TCL).")
+    p = Project.load(project)
+    ckpt = None
+    if checkpoint:
+        if checkpoint not in ("synth", "route"):
+            raise ToolError("checkpoint must be '', 'synth' or 'route'")
+        ckpt = p.build / ("post_synth.dcp" if checkpoint == "synth" else "post_route.dcp")
+        if not ckpt.is_file():
+            raise ToolError(f"{p.rel(ckpt)} does not exist; run build first.")
+    user = _write_script(p, "adhoc_user.tcl", tcl)
+    script = _write_script(p, "adhoc.tcl", scripts.adhoc_wrapper(p, user, ckpt))
+    steps = [Step("vivado", vivado.vivado_argv(script), p.build)]
+
+    def finalize(job: Job) -> dict:
+        text, res = _base(p, job, require_marker=True)
+        out = "\n".join(l for l in text.splitlines() if not l.startswith("@@"))
+        res["output"], res["truncated"] = parse.clip(out, 8000)
+        return res
+
+    return _launch(p, "tcl", steps, finalize, timeout_seconds, wait_seconds)
+
+
+@tool
+def program_device(project: str = "", bitstream: str = "", device_index: int = 0, confirm: bool = False) -> dict:
+    """Program a connected FPGA board over JTAG. This changes real hardware: the user must have asked for it.
+
+    Requires confirm=true. `bitstream` defaults to build/<top>.bit.
+    """
+    p = Project.load(project)
+    if not confirm:
+        raise ToolError("Programming hardware needs confirm=true. Only do this when the user asked for it.")
+    bit = _file_in_project(p.root, bitstream or f"{BUILD_DIR}/{p.cfg['top']}.bit", allow_build=True)
+    if not bit.is_file() or bit.suffix != ".bit":
+        raise ToolError(f"{p.rel(bit)} is not an existing .bit file. Run build(until='bitstream') first.")
+    script = _write_script(p, "program.tcl", scripts.program_tcl(bit, device_index))
+    steps = [Step("vivado", vivado.vivado_argv(script), p.build)]
+
+    def finalize(job: Job) -> dict:
+        return _base(p, job, require_marker=True)[1]
+
+    return _launch(p, "program", steps, finalize, 300, 120)
+
+
+# -------------------------------------------------------------------- models
+def _model_path(model: str) -> Path:
+    ws = workspace_root()
+    path = (ws / model).resolve()
+    if not inside(path, ws):
+        raise ToolError(f"Model {model!r} is outside the workspace {ws}.")
+    return path
+
+
+@tool
+def gguf_inspect(model: str, board: str = "kv260") -> dict:
+    """Describe a GGUF model for hardware design: architecture, hyperparameters (layers, dims, heads,
+    KV heads, RoPE), tensor shapes and quantization types, bytes read per generated token, and how it
+    fits `board` ('kv260', 'pynq_z2', or '' to skip): on-chip vs DDR, and a tokens/s ceiling.
+
+    `model` is a .gguf path relative to the workspace. Shapes are GGUF order [in_features, out_features].
+    """
+    from . import gguf_model
+
+    return gguf_model.open_model(_model_path(model)).summary(board)
+
+
+@tool
+def make_test_vectors(
+    project: str, model: str, tokens: list[int] | None = None, n_generate: int = 4,
+    layers: list[int] | None = None, hex_files: bool = True, activations: str = "f32",
+) -> dict:
+    """Run the golden reference forward pass and write every intermediate stage to <project>/vectors/.
+
+    Starts from `tokens` (default: the BOS token) and greedily extends them by `n_generate` tokens, then
+    records each stage for every position: embd, L<i>.{attn_norm, q_proj, k_proj, v_proj, q_rope, k_rope,
+    attn, attn_out, resid_attn, ffn_norm, gate, up, act, ffn_down, out}, out_norm, logits.
+    `layers` limits which layers are recorded. Files: <stage>.npy, and <stage>.hex (float32 bit
+    patterns, one per line, for $readmemh) when hex_files. A testbench reads inputs from
+    ../../vectors/ (the simulator runs in build/sim) and writes its outputs to build/sim/dump/<stage>.hex
+    for compare_vectors.
+
+    activations: 'f32' (float32 matmuls on dequantized weights), or 'q8_0', the hybrid hardware format
+    (needs Q4_0/Q8_0 weights): each weight matmul quantizes its input to Q8_0 blocks and is computed
+    exactly, rounded to float32 once, so a correct matmul block matches with rel_err 0. q8_0 also writes
+    each recorded matmul's inputs as Q8_0 blocks (<input>.q8.d.hex / .qs.hex) and its weights
+    (weights/<tensor>.d.hex / .qs.hex), listed under "matmuls" in vectors/manifest.json.
+    """
+    from . import gguf_model, reference
+
+    p = Project.load(project)
+    m = gguf_model.open_model(_model_path(model))
+    if tokens is None:
+        tokens = [int(m.field("tokenizer.ggml.bos_token_id", 1))]
+    if not tokens:
+        raise ToolError("tokens must not be empty.")
+    if not 0 <= n_generate <= 64:
+        raise ToolError("n_generate must be 0..64.")
+    if layers is not None and any(not 0 <= L < m.hparams.n_layer for L in layers):
+        raise ToolError(f"layers must be within 0..{m.hparams.n_layer - 1}.")
+    mf = reference.write_vectors(m, p.root / "vectors", list(tokens), n_generate,
+                                 None if layers is None else set(layers), hex_files, activations)
+    res = {"ok": True, "dir": "vectors", "model": mf["model"], "activations": activations, "tokens": mf["tokens"],
+           "text": mf["text"], "stages": len(mf["stages"]),
+           "example_stages": [s["name"] + str(s["shape"]) for s in mf["stages"][:6]]}
+    if "matmuls" in mf:
+        res["matmuls"] = len(mf["matmuls"])
+        res["example_matmul"] = mf["matmuls"][0]
+    return res
+
+
+@tool
+def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_tol: float = 1e-3) -> dict:
+    """Compare a simulation's stage dumps with the reference vectors, in pipeline order, and report
+    the first stage that diverges with its worst elements (position, index, head/dim).
+
+    `actual_dir` (relative to the project) holds <stage>.hex (float32 bit patterns, one per line;
+    x/z become NaN) or <stage>.npy, named as in vectors/manifest.json. Stages may be missing, and a
+    dump may cover only the first N positions. rel_tol is ||actual - expected|| / ||expected||:
+    ~1e-3 for float32 hardware, ~1e-2 or looser for fp16 / fixed point.
+    """
+    from . import reference
+
+    p = Project.load(project)
+    return reference.compare(p.root / "vectors", _file_in_project(p.root, actual_dir, allow_build=True), rel_tol)
+
+
+# ---------------------------------------------------------------------- jobs
+@tool
+def job_status(job_id: str, wait_seconds: float = 0) -> dict:
+    """Poll a job from build/simulate/etc. With wait_seconds, blocks until it finishes or the time passes.
+
+    Returns the same final result as the original call once done. Jobs are lost if the server restarts;
+    the logs stay in build/logs/.
+    """
+    job = MANAGER.get(job_id)
+    if job is None:
+        raise ToolError(f"Unknown job_id {job_id!r} (jobs do not survive a server restart; see build/logs/).")
+    return _await(job, wait_seconds)
+
+
+@tool
+def cancel_job(job_id: str) -> dict:
+    """Kill a running job (and its Vivado process)."""
+    job = MANAGER.get(job_id)
+    if job is None:
+        raise ToolError(f"Unknown job_id {job_id!r}.")
+    MANAGER.cancel(job)
+    return _await(job, 10)

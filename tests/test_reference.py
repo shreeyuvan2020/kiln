@@ -1,0 +1,173 @@
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from vivado_llm import tools
+from vivado_llm.gguf_model import GGUFModel
+from vivado_llm.reference import Reference
+
+FIX = Path(__file__).parent / "fixtures"
+TOKENS = [1, 5, 77, 300, 42, 9, 400, 13]  # same as fixtures/make_tiny_llama.py
+
+
+@pytest.fixture
+def model_ws(env):
+    (env / "models").mkdir()
+    shutil.copy(FIX / "tiny_llama.gguf", env / "models" / "tiny.gguf")
+    return "models/tiny.gguf"
+
+
+def test_reference_logits_match_llama_cpp():
+    """Independent check against llama.cpp on a GQA model with F32, Q8_0 and Q4_0 tensors.
+
+    The expected logits come from llama.cpp running the same weights dequantized to F32 (see the
+    fixture script), so only llama.cpp's F16 KV cache separates the two.
+    """
+    expected = np.load(FIX / "tiny_llama_llamacpp_logits.npy")
+    got = Reference(GGUFModel(FIX / "tiny_llama.gguf")).forward(TOKENS, layers=set())["logits"]
+    rel = np.linalg.norm(got - expected, axis=1) / np.linalg.norm(expected, axis=1)
+    assert rel.max() < 1e-5, rel
+    assert (got.argmax(1) == expected.argmax(1)).all()
+
+
+def test_hybrid_reference_matches_llama_cpp_quantized_path():
+    """llama.cpp on the quantized model quantizes activations to Q8_0 too; only float summation order differs."""
+    expected = np.load(FIX / "tiny_llama_llamacpp_q_logits.npy")
+    m = GGUFModel(FIX / "tiny_llama.gguf")
+    rel = lambda got: (np.linalg.norm(got - expected, axis=1) / np.linalg.norm(expected, axis=1)).max()
+    assert rel(Reference(m, "q8_0").forward(TOKENS, layers=set())["logits"]) < 1e-5
+    assert rel(Reference(m, "f32").forward(TOKENS, layers=set())["logits"]) > 1e-2  # the modes really differ
+
+
+def test_matvec_exact_is_correctly_rounded():
+    """Exact rational sum vs the float32 result: no neighbouring float32 may be closer."""
+    from fractions import Fraction
+
+    from vivado_llm import quant
+
+    rng = np.random.default_rng(0)
+    f16 = lambda b: Fraction(float(np.array(b, np.uint16).view(np.float16)))
+    for _ in range(10):
+        nb = int(rng.integers(1, 6))
+        w = rng.integers(-128, 128, (4, nb, 32)).astype(np.int8)
+        a = rng.integers(-127, 128, (3, nb, 32)).astype(np.int8)
+        wd = (rng.integers(0, 0x7C00, (4, nb)) | rng.integers(0, 2, (4, nb)) << 15).astype(np.uint16)
+        ad = rng.integers(0, 0x7C00, (3, nb)).astype(np.uint16)
+        y = quant.matvec_exact(w, wd, a, ad)
+        for t in range(3):
+            for r in range(4):
+                exact = sum(Fraction(int(w[r, b].astype(np.int64) @ a[t, b])) * f16(wd[r, b]) * f16(ad[t, b]) for b in range(nb))
+                v = y[t, r]
+                err = abs(Fraction(float(v)) - exact)
+                for n in (np.nextafter(v, np.float32(np.inf)), np.nextafter(v, np.float32(-np.inf))):
+                    assert abs(Fraction(float(n)) - exact) >= err
+
+
+def test_quantize_q8_0_follows_llama_cpp():
+    from vivado_llm import quant
+
+    x = np.array([[0.5, -1.0, 0.25, 2.54] + [0.0] * 28, [0.0] * 32], dtype=np.float32)
+    q, d = quant.quantize_q8_0(x)
+    assert d[1, 0] == 0 and not q[1].any()                                  # all-zero block
+    assert np.float16(np.uint16(d[0, 0]).view(np.float16)) == np.float16(2.54 / 127)
+    assert list(q[0, 0, :4]) == [25, -50, 12, 127]                          # 12.5 -> 12: ties to even
+
+
+def test_gguf_inspect_reports_shapes_and_bandwidth(model_ws):
+    r = tools.gguf_inspect(model_ws, board="kv260")
+    hp = r["hparams"]
+    assert (hp["n_layer"], hp["n_embd"], hp["n_head"], hp["n_head_kv"], hp["head_dim"], hp["rope_base"]) == (2, 64, 4, 2, 16, 5000.0)
+    assert r["quant_types"]["Q4_0"]["bits_per_weight"] == 4.5 and r["quant_types"]["Q8_0"]["tensors"] == 7
+    emb = 512 * 64 // 32 * 18  # Q4_0: 18 bytes per 32 weights
+    assert r["bytes_read_per_token"] == r["weight_bytes"] - emb + emb // 512
+    assert r["board"]["weights_fit_on_chip"] and "tokens_per_s_ceiling_peak_bw" not in r["board"]
+    assert tools.gguf_inspect(model_ws, board="nope")["ok"] is False
+    assert tools.gguf_inspect("../outside.gguf")["ok"] is False
+
+
+def test_gguf_inspect_rejects_non_gguf(env):
+    (env / "bad.gguf").write_bytes(b"not a model")
+    assert tools.gguf_inspect("bad.gguf")["ok"] is False
+
+
+def _vectors(model_ws, **kw):
+    tools.project_init("hw")
+    r = tools.make_test_vectors("hw", model_ws, tokens=TOKENS[:4], **kw)
+    assert r["ok"], r
+    return r
+
+
+def _dump(env, stage: str, a: np.ndarray) -> None:
+    d = env / "hw" / "build" / "sim" / "dump"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{stage}.hex").write_text("".join(f"{int(u):08x}\n" for u in a.astype("<f4").reshape(-1).view("<u4")))
+
+
+def test_make_test_vectors_files_and_generation(env, model_ws):
+    r = _vectors(model_ws, n_generate=2, layers=[1])
+    vec = env / "hw" / "vectors"
+    mf = json.loads((vec / "manifest.json").read_text())
+    names = [s["name"] for s in mf["stages"]]
+    assert names[0] == "embd" and names[-1] == "logits" and "L1.q_rope" in names and not any(n.startswith("L0.") for n in names)
+    assert len(r["tokens"]) == 6 and mf["tokens"] == r["tokens"]
+    logits = np.load(vec / "logits.npy")
+    assert r["tokens"][4] == int(logits[3].argmax()) and r["tokens"][5] == int(logits[4].argmax())  # greedy
+    hexwords = (vec / "L1.k_rope.hex").read_text().split()
+    k = np.load(vec / "L1.k_rope.npy")
+    assert k.shape == (6, 32) and len(hexwords) == k.size
+    assert np.array([int(h, 16) for h in hexwords], dtype=np.uint32).view(np.float32)[33] == k[1, 1]
+
+
+def test_compare_passes_on_exact_dumps_and_partial_positions(env, model_ws):
+    _vectors(model_ws, n_generate=0)
+    vec = env / "hw" / "vectors"
+    _dump(env, "embd", np.load(vec / "embd.npy"))
+    _dump(env, "L0.attn_norm", np.load(vec / "L0.attn_norm.npy")[:2])  # hardware ran 2 of 4 positions
+    r = tools.compare_vectors("hw")
+    assert r["ok"] and r["stages_compared"] == 2 and r["stages_missing"] > 0
+    assert r["results"][1]["rel_err"] == 0.0
+
+
+def test_compare_finds_first_diverging_stage_and_locates_the_element(env, model_ws):
+    _vectors(model_ws, n_generate=0)
+    vec = env / "hw" / "vectors"
+    for name in ("L0.q_proj", "L0.q_rope", "L0.attn", "L0.attn_out"):
+        a = np.load(vec / f"{name}.npy")
+        if name != "L0.q_proj":
+            a = a.copy()
+            a[2, 1 * 16 + 5] += 3.0  # position 2, head 1, dim 5 is wrong from q_rope onward
+        _dump(env, name, a)
+    r = tools.compare_vectors("hw")
+    assert r["ok"] is False and r["stages_passed"] == 1
+    f = r["first_failure"]
+    assert f["stage"] == "L0.q_rope"
+    assert f["worst"][0] == {**f["worst"][0], "position": 2, "index": 21, "head": 1, "dim": 5}
+    assert "head" not in next(x for x in r["results"] if x["stage"] == "L0.attn_out").get("worst", [{}])[0]
+    assert tools.compare_vectors("hw", rel_tol=10.0)["ok"]
+
+
+def test_compare_reports_x_values_and_bad_lengths(env, model_ws):
+    _vectors(model_ws, n_generate=0)
+    d = env / "hw" / "build" / "sim" / "dump"
+    d.mkdir(parents=True)
+    emb = np.load(env / "hw" / "vectors" / "embd.npy").astype("<f4").reshape(-1).view("<u4")
+    lines = [f"{int(u):08x}" for u in emb]
+    lines[7] = "xxxxxxxx"
+    (d / "embd.hex").write_text("\n".join(lines) + "\n")
+    (d / "L0.attn_norm.hex").write_text("3f800000\n" * 5)
+    r = tools.compare_vectors("hw")
+    assert r["first_failure"]["stage"] == "embd" and r["first_failure"]["x_or_nan_values"] == 1
+    assert r["first_failure"]["worst"][0]["index"] == 7
+    assert "expected" in next(x for x in r["results"] if x["stage"] == "L0.attn_norm")["problem"]
+
+
+def test_compare_needs_vectors_and_dumps(env, model_ws):
+    tools.project_init("hw")
+    assert "make_test_vectors" in tools.compare_vectors("hw")["error"]
+    tools.make_test_vectors("hw", model_ws, tokens=[1], n_generate=0)
+    assert tools.compare_vectors("hw")["ok"] is False
+    assert tools.make_test_vectors("hw", model_ws, tokens=[99999])["ok"] is False
+    assert tools.make_test_vectors("hw", model_ws, layers=[7])["ok"] is False

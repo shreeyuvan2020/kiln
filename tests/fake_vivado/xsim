@@ -1,0 +1,6 @@
+#!/bin/bash
+[ -f vl_run.tcl ] || { echo "ERROR: [XSIM 43-3] no tclbatch"; exit 1; }
+if grep -q FORCE_FAIL fake_sim_sources.txt; then echo "FAIL: count=3, expected 10"
+elif grep -q FORCE_NOVERDICT fake_sim_sources.txt; then echo "simulation ended silently"
+else echo "PASS: all checks passed"; fi
+echo '$finish called at time : 205 ns'

@@ -1,0 +1,6 @@
+#!/bin/bash
+# Test double for `vivado`: runs the generated Tcl in tclsh against stub commands.
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ "$1" = "-version" ]; then echo "vivado v2024.2 (fake)"; exit 0; fi
+while [ $# -gt 0 ]; do [ "$1" = "-source" ] && script="$2"; shift; done
+exec tclsh "$here/prelude.tcl" "$script"

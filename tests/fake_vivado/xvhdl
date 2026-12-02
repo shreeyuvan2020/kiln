@@ -1,0 +1,7 @@
+#!/bin/bash
+for f in "$@"; do
+  [ -f "$f" ] || continue
+  if grep -q SYNTAXERROR "$f"; then echo "ERROR: [VRFC 10-2989] 'x' is not declared [$f:3]"; exit 1; fi
+  cat "$f" >> fake_sim_sources.txt
+done
+echo "INFO: [VRFC 10-2263] Analyzing $*"
