@@ -30,7 +30,7 @@ PASS_RE = r"\bPASS(ED)?\b"
 FAIL_RE = r"\bFAIL(ED)?\b|\bERROR\b|\bFatal\b|Assertion violation"
 KEY_RESOURCES = {
     "Slice LUTs", "Slice Registers", "CLB LUTs", "CLB Registers", "LUT as Logic",
-    "Block RAM Tile", "DSPs", "Bonded IOB",
+    "Block RAM Tile", "URAM", "DSPs", "Bonded IOB",
 }
 
 
@@ -425,6 +425,10 @@ def simulate(
         res.update(sim)
         res["ok"] = res["ok"] and sim["verdict"] == "pass"
         res["output_tail"] = parse.tail(text.rsplit("@@STEP xsim", 1)[-1], 30)
+        if "cannot find crt1.o" in text:
+            res["hint"] = ("xelab could not link the simulation: Vivado's bundled gcc does not find the C runtime. "
+                           "Ask the user to install libc6-dev and start the server with "
+                           "LIBRARY_PATH=/usr/lib/x86_64-linux-gnu (Debian/Ubuntu).")
         return res
 
     return _launch(p, "sim", steps, finalize, timeout_seconds, wait_seconds)
@@ -459,6 +463,7 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
 
 _PARSERS: dict[str, Callable[[str], Any]] = {
     "utilization": parse.parse_utilization, "timing_summary": parse.parse_timing_summary,
+    "timing_paths": parse.parse_timing_paths,
     "power": parse.parse_power, "drc": parse.parse_drc, "route_status": parse.parse_route_status,
 }
 

@@ -19,6 +19,19 @@ def test_environment_info_reports_missing_vivado(monkeypatch):
     assert r["ok"] and r["vivado_found"] is False and "VIVADO_BIN" in r["problem"]
 
 
+def test_finds_newest_install_in_old_and_2025_layouts(tmp_path, monkeypatch):
+    from vivado_llm import vivado
+
+    for rel in ("Xilinx/Vivado/2024.2/bin", "Xilinx/2025.2/Vivado/bin", "Xilinx/2025.1/Vivado/bin"):
+        exe = tmp_path / rel / "vivado"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+    monkeypatch.delenv("VIVADO_BIN")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert vivado.find_vivado() == tmp_path / "Xilinx/2025.2/Vivado/bin/vivado"
+
+
 def test_counter_template_full_flow(env, counter):
     assert tools.check_syntax(counter)["ok"]
     sim = tools.simulate(counter)
@@ -97,7 +110,8 @@ def test_generics_defines_and_directives_reach_the_tool(env, counter):
         assert frag in synth
     assert "route_design -directive Explore" in log
     assert tools.simulate(counter)["ok"]
-    assert "-generic_top WIDTH=16" in (env / counter / "build/sim/fake_xelab_args.txt").read_text()
+    xelab = (env / counter / "build/sim/fake_xelab_args.txt").read_text()
+    assert "-generic_top WIDTH=16" in xelab and "--timescale 1ns/1ps" in xelab
 
 
 def test_simulation_verdicts(env, counter):
@@ -127,7 +141,8 @@ def test_get_report_cached_generated_and_missing(env, counter):
     cached = tools.get_report(counter, kind="utilization", stage="route")
     assert cached["parsed"]["Slice LUTs"]["used"] == 12 and "job_id" not in cached
     gen = tools.get_report(counter, kind="timing_paths", n=3)
-    assert gen["ok"] and "fake report_timing report" in gen["text"] and "job_id" in gen
+    assert gen["ok"] and "job_id" in gen
+    assert gen["parsed"][0]["slack_ns"] == 7.866 and gen["parsed"][0]["logic_levels"] == 2
     assert any(l.startswith("open_checkpoint") and "post_route.dcp" in l for l in calls(env, counter))
     assert any(l.startswith("report_timing -max_paths 3") for l in calls(env, counter))
     assert tools.get_report(counter, kind="bogus")["ok"] is False

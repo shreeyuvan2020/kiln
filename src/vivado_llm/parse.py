@@ -7,6 +7,7 @@ from typing import Any
 
 _MSG = re.compile(r"^(ERROR|CRITICAL WARNING|WARNING): (?:\[([^\]]+)\] )?(.*)$")
 _LOC = re.compile(r"\s*\[\"?([^\[\]\"]+?)\"?:(\d+)(?::\d+)?\]\s*$")
+_LOC_XSIM = re.compile(r'^"([^"]+)" Line (\d+)\.\s*')  # xelab: ERROR: [XSIM 43-4099] "f.v" Line 1. msg
 _SEV = {"ERROR": "errors", "CRITICAL WARNING": "critical_warnings", "WARNING": "warnings"}
 
 
@@ -39,7 +40,7 @@ def parse_messages(text: str, root: Path | None = None, max_each: int = 30) -> d
         sev, mid, msg = m.groups()
         bucket = _SEV[sev]
         entry: dict[str, Any] = {"id": mid, "message": msg.strip()}
-        loc = _LOC.search(msg)
+        loc = _LOC.search(msg) or _LOC_XSIM.match(msg)
         if loc:
             f = loc.group(1)
             if root:
@@ -47,7 +48,8 @@ def parse_messages(text: str, root: Path | None = None, max_each: int = 30) -> d
                     f = str(Path(f).resolve().relative_to(root))
                 except (ValueError, OSError):
                     pass
-            entry.update(message=msg[: loc.start()].strip(), file=f, line=int(loc.group(2)))
+            rest = msg[: loc.start()] if loc.re is _LOC else msg[loc.end():]
+            entry.update(message=rest.strip(), file=f, line=int(loc.group(2)))
         key = (bucket, mid, entry["message"], entry.get("file"), entry.get("line"))
         if key in seen:
             continue
@@ -123,6 +125,44 @@ def parse_timing_summary(text: str) -> dict[str, Any]:
     return res
 
 
+def parse_timing_paths(text: str) -> list[dict[str, Any]]:
+    """One summary per path of a report_timing report (the per-cell delay table is left out)."""
+    paths = []
+    for block in re.split(r"^(?=Slack)", text, flags=re.M)[1:]:
+        def field(pat: str) -> re.Match | None:
+            return re.search(pat, block, re.M)
+
+        m = field(r"^Slack(?: \((\w+)\))?\s*:\s*(\S+?)(?:ns)?\s")
+        if m.group(2) == "inf":  # unconstrained path (e.g. from an input port without set_input_delay)
+            p: dict[str, Any] = {"slack_ns": None, "met": None, "unconstrained": True}
+        else:
+            p = {"slack_ns": _num(m.group(2)), "met": None if not m.group(1) else m.group(1) == "MET"}
+        for key, label in (("source", "Source"), ("destination", "Destination")):
+            f = field(rf"^\s+{label}:\s+(\S+)\s*\n\s+\(([^)]*)")
+            if f:
+                p[key] = f.group(1)
+                cell = re.search(r"\bcell (\S+)", f.group(2))
+                p[f"{key}_type"] = cell.group(1) if cell else f.group(2).split(" clocked by")[0]
+        for key, label in (("path_group", "Path Group"), ("path_type", "Path Type")):
+            f = field(rf"^\s+{label}:\s+(.+?)\s*$")
+            if f:
+                p[key] = f.group(1)
+        for key, label in (("requirement_ns", "Requirement"), ("clock_path_skew_ns", "Clock Path Skew"),
+                           ("clock_uncertainty_ns", "Clock Uncertainty")):
+            f = field(rf"^\s+{label}:\s+(-?[\d.]+)ns")
+            if f:
+                p[key] = _num(f.group(1))
+        f = field(r"^\s+Data Path Delay:\s+([\d.]+)ns\s+\(logic ([\d.]+)ns.*?route ([\d.]+)ns")
+        if f:
+            p.update(data_path_delay_ns=_num(f.group(1)), logic_ns=_num(f.group(2)), route_ns=_num(f.group(3)))
+        f = field(r"^\s+Logic Levels:\s+(\d+)\s*(?:\(([^)]*)\))?")
+        if f:
+            p["logic_levels"] = int(f.group(1))
+            p["logic_level_cells"] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", f.group(2) or "")}
+        paths.append(p)
+    return paths
+
+
 def parse_power(text: str) -> dict[str, Any]:
     keys = r"Total On-Chip Power \(W\)|Dynamic \(W\)|Device Static \(W\)|Junction Temperature \(C\)|Design Power Budget \(W\)|Confidence Level|Effective \S+JA \(C/W\)"
     out = {}
@@ -141,10 +181,18 @@ def parse_drc(text: str) -> list[dict[str, Any]]:
 
 def parse_route_status(text: str) -> dict[str, int]:
     out = {}
-    for key, pat in (("unrouted_nets", r"unrouted nets\D*?:\s*(\d+)"), ("nets_with_routing_errors", r"nets with routing errors\D*?:\s*(\d+)")):
+    for key, pat in (
+        ("routable_nets", r"# of routable nets\D*?:\s*(\d+)"),
+        ("fully_routed_nets", r"# of fully routed nets\D*?:\s*(\d+)"),
+        ("unrouted_nets", r"# of unrouted nets\D*?:\s*(\d+)"),
+        ("nets_with_routing_errors", r"nets with routing errors\D*?:\s*(\d+)"),
+    ):
         m = re.search(pat, text, re.I)
         if m:
             out[key] = int(m.group(1))
+    # Vivado leaves out the unrouted line when every net is routed.
+    if "unrouted_nets" not in out and {"routable_nets", "fully_routed_nets"} <= out.keys():
+        out["unrouted_nets"] = out["routable_nets"] - out["fully_routed_nets"]
     return out
 
 

@@ -97,8 +97,27 @@ proc report_drc {args} {
 | NSTD-1  | Warning  | Unspecified I/O Standard | 1          |
 }
 }
-proc report_route_status {args} { rec report_route_status {*}$args; spew [fileopt {*}$args] "  # of unrouted nets : 0\n  # of nets with routing errors : 0" }
-foreach c {report_timing report_clocks report_cdc report_methodology report_io report_clock_interaction report_high_fanout_nets report_control_sets} {
+proc report_route_status {args} {
+  rec report_route_status {*}$args
+  spew [fileopt {*}$args] "       # of routable nets..................... :           9 :\n           # of fully routed nets............. :           9 :\n       # of nets with routing errors.......... :           0 :"
+}
+proc report_timing {args} {
+  rec report_timing {*}$args
+  spew [fileopt {*}$args] {Timing Report
+
+Slack (MET) :             7.866ns  (required time - arrival time)
+  Source:                 count_reg[0]/C
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Destination:            count_reg[7]/D
+                            (rising edge-triggered cell FDRE clocked by clk  {rise@0.000ns fall@5.000ns period=10.000ns})
+  Path Group:             clk
+  Path Type:              Setup (Max at Slow Process Corner)
+  Requirement:            10.000ns  (clk rise@10.000ns - clk rise@0.000ns)
+  Data Path Delay:        2.064ns  (logic 0.876ns (42.442%)  route 1.188ns (57.558%))
+  Logic Levels:           2  (LUT5=1 LUT6=1)
+}
+}
+foreach c {report_clocks report_cdc report_methodology report_io report_clock_interaction report_high_fanout_nets report_control_sets} {
   proc $c {args} "rec $c {*}\$args; spew \[fileopt {*}\$args\] \"fake $c report\""
 }
 source [lindex $argv 0]

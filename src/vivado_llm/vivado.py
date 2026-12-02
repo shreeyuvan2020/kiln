@@ -9,17 +9,17 @@ from pathlib import Path
 
 from .config import ToolError
 
+# <root>/Vivado/<version>/bin up to 2024.x; <root>/<version>/Vivado/bin from 2025.1.
 _SEARCH = [
-    "/tools/Xilinx/Vivado/*/bin",
-    "/opt/Xilinx/Vivado/*/bin",
-    "/opt/xilinx/Vivado/*/bin",
-    "~/Xilinx/Vivado/*/bin",
-    "C:/Xilinx/Vivado/*/bin",
+    f"{root}/{layout}"
+    for root in ("/tools/Xilinx", "/opt/Xilinx", "/opt/xilinx", "~/Xilinx", "C:/Xilinx")
+    for layout in ("Vivado/*/bin", "*/Vivado/bin")
 ]
 
 
 def _version_key(p: str) -> tuple:
-    return tuple(int(x) for x in re.findall(r"\d+", p.split("Vivado")[-1])) or (0,)
+    m = re.search(r"(?:^|[/\\])(\d{4}(?:\.\d+)+)(?=[/\\])", p)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
 
 
 def find_vivado() -> Path:

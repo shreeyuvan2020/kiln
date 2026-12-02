@@ -13,7 +13,12 @@ power and artifacts.
 
 Vivado must be installed separately (free WebPACK/Standard edition works for small
 devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, then
-`/tools/Xilinx/Vivado/*`, `/opt/Xilinx/Vivado/*`, `~/Xilinx/Vivado/*` (newest wins).
+`/tools/Xilinx`, `/opt/Xilinx` and `~/Xilinx` in both install layouts, `Vivado/<version>`
+(up to 2024.2) and `<version>/Vivado` (2025.x); the newest version wins.
+
+On Linux, xsim compiles and links each simulation with Vivado's bundled gcc. It needs
+`libc6-dev` (Debian/Ubuntu). If xelab fails with `cannot find crt1.o` (seen with 2025.2 on
+Debian 13), run the server with `LIBRARY_PATH=/usr/lib/x86_64-linux-gnu`.
 
 ## Use with an agent (MCP)
 
@@ -125,5 +130,5 @@ Verilog (skipped when `iverilog` is missing). Regenerate both with `tests/fixtur
 
 Tests run the generated Tcl through `tclsh` against a fake Vivado (`tests/fake_vivado`),
 so they check script generation, job handling, parsing and the MCP server. They do **not**
-prove behavior against real Vivado. Report parsers are written against Vivado's documented
-report formats and should be checked against a real install.
+prove behavior against real Vivado. The flows and report parsers were checked by hand against
+Vivado 2025.2 (Artix-7 and Zynq UltraScale+ parts).

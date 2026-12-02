@@ -210,7 +210,10 @@ def sim_steps(p: Project, ss: SourceSet, sim_top: str, run_for: str | None, tool
         units.append("work.glbl")
         libs = ["-L", "unisims_ver", "-L", "unimacro_ver", "-L", "secureip"]
     gen = [a for k, v in c["generics"].items() for a in ("-generic_top", f"{k}={v}")]
-    steps.append(Step("xelab", [str(tool("xelab")), "-debug", "typical", "-s", "vl_snap", *libs, *gen, *units], sim_dir))
+    # --timescale: modules without `timescale get 1ns/1ps instead of failing elaboration
+    # (XSIM 43-4099) when another module, typically the testbench, declares one.
+    steps.append(Step("xelab", [str(tool("xelab")), "-debug", "typical", "--timescale", "1ns/1ps", "-s", "vl_snap",
+                                *libs, *gen, *units], sim_dir))
     run = f"run {run_for}" if run_for else "run all"
     batch = f"{run}\nquit\n"
     steps.append(Step("xsim", [str(tool("xsim")), "vl_snap", "-tclbatch", "vl_run.tcl"], sim_dir))
