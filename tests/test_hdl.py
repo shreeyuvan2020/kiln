@@ -100,3 +100,11 @@ def test_fp32_ops_and_units_match_hwmath():
     r = subprocess.run([sys.executable, str(Path(__file__).parent / "fp32_vectors.py"), "3", "300"],
                        capture_output=True, text=True, timeout=600)
     assert r.returncode == 0 and "mismatches" in r.stdout, r.stdout + r.stderr
+
+
+def test_layer_blocks_match_hwmath():
+    """hdl/layer_blocks.v (rope, silu, dot8, rmsnorm, softmax) against hwmath, bit for bit."""
+    import sys
+    r = subprocess.run([sys.executable, str(Path(__file__).parent / "layer_vectors.py"), "5", "1"],
+                       capture_output=True, text=True, timeout=900)
+    assert r.returncode == 0 and r.stdout.count(" 0 mismatches") == 7, r.stdout + r.stderr

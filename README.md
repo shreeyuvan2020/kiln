@@ -56,10 +56,12 @@ the result or `{"status": "running", "job_id": ...}`, to be polled with `job_sta
 ## Model hardware: GGUF in, verified accelerator out
 
 The goal: given a `.gguf` model, an agent designs FPGA hardware that runs it. These tools give it
-the facts and the correctness loop. The target board is the Kria KV260.
+the facts and the correctness loop. Any AMD/Xilinx device Vivado supports works: the part is just a field in `fpga.json`. The Kria KV260 is the
+reference target; the blocks in `hdl/` are plain Verilog with no device-specific primitives.
 
 - `gguf_inspect`: architecture, hyperparameters, tensor shapes and quantization formats, bytes
-  read per token, and fit on `kv260` / `pynq_z2` (on-chip vs DDR, tokens/s ceiling from DDR bandwidth).
+  read per token, and fit on `kv260` / `pynq_z2`, or on any board you describe with `ddr_gbps`, `ddr_gb`
+  and `onchip_mb` (on-chip vs DDR, tokens/s ceiling from DDR bandwidth).
 - `make_test_vectors`: a NumPy forward pass with llama.cpp's math writes every intermediate stage
   (`embd`, `L<i>.attn_norm`, `q_proj` ... `q_rope` ... `act`, `ffn_down`, `out`, `logits`) for every
   position to `<project>/vectors/` as `.npy` and `$readmemh`-ready `.hex` (float32 bit patterns).
@@ -90,6 +92,19 @@ own input by 1e-7 moves its logits that much). Compare stage by stage, where har
   round-to-nearest-even), 13 cycles from the last block to the result. Vivado 2025.2 on the KV260
   (xck26-sfvc784-2LV-c, out of context, Q4_0) meets 250 MHz after place and route (WNS +0.149 ns)
   with 3,287 LUTs, 1,729 FFs, 2 DSPs and 4 BRAM36.
+- `layer_blocks.v`: the rest of a transformer layer, bit-exact with `hwmath` (tested by `tests/layer_vectors.py`
+  with `tb_layer.v`) and built from the pipelined float units in `fp32_units.v`. One input per cycle, 250 MHz.
+  Vivado 2025.2, xck26-sfvc784-2LV-c, out of context, post-route (defaults: rmsnorm K=256, softmax up to 256):
+
+  | Block | Does | Latency | WNS | LUTs | FFs | DSPs | BRAM36 |
+  |---|---|---|---|---|---|---|---|
+  | `rope_pair` | rotate one (x0, x1) pair with cos/sin | 8 | +0.755 ns | 977 | 912 | 8 | 0 |
+  | `silu_mul` | `(g / (1 + exp(-g))) * u` | 115 | +0.401 ns | 7,022 | 5,846 | 22 | 0 |
+  | `dot8_acc` | streaming dot product, any length, reference summation order | 21 after the last element | +0.288 ns | 3,321 | 2,561 | 2 | 0 |
+  | `rmsnorm` | `(x * 1/sqrt(mean(x*x) + eps)) * w`, buffers one vector | ~100 + K | +0.352 ns | 6,228 | 5,816 | 6 | 1 |
+  | `softmax` | `exp(s - max) / sum`, buffers one vector | 3 passes | +0.343 ns | 9,778 | 8,061 | 22 | 1 |
+
+  Weights and RoPE tables are inputs, so a model's own values are loaded by the caller.
 - `tb_qmatvec.v`: runs any entry of `manifest.json` `matmuls` and dumps `<stage>.hex` for
   `compare_vectors`. See its header for the plusargs.
 
