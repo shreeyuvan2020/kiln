@@ -87,7 +87,9 @@ own input by 1e-7 moves its logits that much). Compare stage by stage, where har
 
 - `qmatvec.v`: Q4_0 (`W_BITS=4`) or Q8_0 (`W_BITS=8`) weights x Q8_0 activations -> float32, one
   32-weight block per cycle, bit-exact with the `q8_0` reference (exact 128-bit accumulator, one
-  round-to-nearest-even). Yosys estimate for UltraScale+: ~2.4k LUTs, 35 DSPs, 4 BRAM36 (Q4_0).
+  round-to-nearest-even), 13 cycles from the last block to the result. Vivado 2025.2 on the KV260
+  (xck26-sfvc784-2LV-c, out of context, Q4_0) meets 250 MHz after place and route (WNS +0.149 ns)
+  with 3,287 LUTs, 1,729 FFs, 2 DSPs and 4 BRAM36.
 - `tb_qmatvec.v`: runs any entry of `manifest.json` `matmuls` and dumps `<stage>.hex` for
   `compare_vectors`. See its header for the plusargs.
 

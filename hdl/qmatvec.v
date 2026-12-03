@@ -36,7 +36,7 @@ module qmatvec #(
     output reg                  y_valid,
     output reg  [31:0]          y
 );
-    localparam PIPE = 10;  // w_last -> y_valid latency in cycles
+    localparam PIPE = 13;  // w_last -> y_valid latency in cycles
 
     // ---------------------------------------------------------------- S0: fetch activation block
     reg [271:0]         amem [0:MAX_NB-1];
@@ -62,22 +62,43 @@ module qmatvec #(
         end
     end
 
-    // ---------------------------------------------------------------- S1: products, sums of 8
+    // ---------------------------------------------------------------- R0: register the RAM output
+    // A plain register after the synchronous read, so synthesis can use the block RAM's output
+    // register instead of starting the product logic at the RAM's slow clock-to-out.
+    reg                 r0_v, r0_first, r0_last;
+    reg [15:0]          r0_wd, r0_ad;
+    reg [32*W_BITS-1:0] r0_wqs;
+    reg [255:0]         r0_aqs;
+    always @(posedge clk) begin
+        {r0_ad, r0_aqs} <= {s0_ad, s0_aqs};
+        {r0_wd, r0_wqs, r0_first, r0_last} <= {s0_wd, s0_wqs, s0_first, s0_last};
+        r0_v <= rst ? 1'b0 : s0_v;
+    end
+
+    // ---------------------------------------------------------------- P1: the 32 products
     wire signed [7:0] wv [0:31];
     wire signed [7:0] av [0:31];
+    reg  signed [15:0] p1_prod [0:31];
+    reg  [15:0]        p1_wd, p1_ad;
+    reg                p1_v, p1_first, p1_last;
     genvar j;
     generate
         for (j = 0; j < 32; j = j + 1) begin : unpack
-            assign av[j] = s0_aqs[8*j+7:8*j];
+            assign av[j] = r0_aqs[8*j+7:8*j];
             if (W_BITS == 8) begin : q8
-                assign wv[j] = s0_wqs[8*j+7:8*j];
+                assign wv[j] = r0_wqs[8*j+7:8*j];
             end else if (j < 16) begin : q4_lo
-                assign wv[j] = {{4{~s0_wqs[8*j+3]}}, ~s0_wqs[8*j+3], s0_wqs[8*j+2:8*j]};       // nibble - 8
+                assign wv[j] = {{4{~r0_wqs[8*j+3]}}, ~r0_wqs[8*j+3], r0_wqs[8*j+2:8*j]};       // nibble - 8
             end else begin : q4_hi
-                assign wv[j] = {{4{~s0_wqs[8*(j-16)+7]}}, ~s0_wqs[8*(j-16)+7], s0_wqs[8*(j-16)+6:8*(j-16)+4]};
+                assign wv[j] = {{4{~r0_wqs[8*(j-16)+7]}}, ~r0_wqs[8*(j-16)+7], r0_wqs[8*(j-16)+6:8*(j-16)+4]};
             end
+            always @(posedge clk) p1_prod[j] <= wv[j] * av[j];
         end
     endgenerate
+    always @(posedge clk) begin
+        {p1_wd, p1_ad, p1_first, p1_last} <= {r0_wd, r0_ad, r0_first, r0_last};
+        p1_v <= rst ? 1'b0 : r0_v;
+    end
 
     // fp16 -> signed 12-bit integer mantissa and effective exponent max(e, 1)
     function signed [11:0] f16_m;
@@ -93,24 +114,32 @@ module qmatvec #(
         f16_e = (h[14:10] == 0) ? 5'd1 : h[14:10];
     endfunction
 
+    // ---------------------------------------------------------------- Q1: sums of 4
+    reg signed [17:0] q1_sum [0:7];
+    reg signed [11:0] q1_mw, q1_ma;
+    reg        [5:0]  q1_sh;
+    reg               q1_v, q1_first, q1_last;
+    integer g;
+    always @(posedge clk) begin
+        for (g = 0; g < 8; g = g + 1)
+            q1_sum[g] <= (p1_prod[4*g] + p1_prod[4*g+1]) + (p1_prod[4*g+2] + p1_prod[4*g+3]);
+        q1_mw <= f16_m(p1_wd);
+        q1_ma <= f16_m(p1_ad);
+        q1_sh <= f16_e(p1_wd) + f16_e(p1_ad) - 6'd2;
+        {q1_first, q1_last} <= {p1_first, p1_last};
+        q1_v <= rst ? 1'b0 : p1_v;
+    end
+
+    // ---------------------------------------------------------------- S1: sums of 8
     reg signed [19:0] s1_part [0:3];
     reg signed [11:0] s1_mw, s1_ma;
     reg        [5:0]  s1_sh;
     reg               s1_v, s1_first, s1_last;
-    reg signed [19:0] ps;
-    integer g, i;
     always @(posedge clk) begin
-        for (g = 0; g < 4; g = g + 1) begin
-            ps = 0;
-            for (i = 0; i < 8; i = i + 1)
-                ps = ps + wv[8*g+i] * av[8*g+i];
-            s1_part[g] <= ps;
-        end
-        s1_mw <= f16_m(s0_wd);
-        s1_ma <= f16_m(s0_ad);
-        s1_sh <= f16_e(s0_wd) + f16_e(s0_ad) - 6'd2;
-        {s1_first, s1_last} <= {s0_first, s0_last};
-        s1_v <= rst ? 1'b0 : s0_v;
+        for (g = 0; g < 4; g = g + 1)
+            s1_part[g] <= q1_sum[2*g] + q1_sum[2*g+1];
+        {s1_mw, s1_ma, s1_sh, s1_first, s1_last} <= {q1_mw, q1_ma, q1_sh, q1_first, q1_last};
+        s1_v <= rst ? 1'b0 : q1_v;
     end
 
     // ---------------------------------------------------------------- S2: sumi, M_w * M_a
