@@ -1,7 +1,9 @@
 # vivado-llm
 
 A wrapper around AMD Vivado that lets an LLM agent design FPGAs. It exposes Vivado as 17
-tools over **MCP** (Model Context Protocol) and as a plain **CLI**.
+tools over **MCP** (Model Context Protocol) and as a plain **CLI**. It works with any MCP-capable
+agent and any device Vivado supports. Three more tools for designing hardware around a GGUF model
+are optional (see below).
 
 The agent never writes Tcl or parses 50 KB logs. It writes RTL, calls `simulate` / `build`,
 and gets back small JSON with errors (file and line), utilization, timing (WNS, `timing_met`),
@@ -9,7 +11,11 @@ power and artifacts.
 
 ## Install
 
-    uv venv && uv pip install -e .          # needs Python >= 3.10
+    uv venv && uv pip install -e .             # the Vivado wrapper only; needs Python >= 3.10
+    uv pip install -e '.[models]'              # optional: also the GGUF / test-vector tools
+
+Without the `models` extra, or with `vivado-llm serve --vivado-only`, only the 17 Vivado tools are
+exposed (also for `vivado-llm tools` and `vivado-llm call`).
 
 Vivado must be installed separately (free WebPACK/Standard edition works for small
 devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, then
@@ -47,15 +53,15 @@ tools cannot leave it.
 | Verify | `check_syntax` (xvlog/xvhdl), `simulate` (xsim), `build(until=rtl\|synth\|impl\|bitstream)` |
 | Analyse | `get_report` (utilization, timing_paths, power, drc, cdc, ...), `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
-| Models | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
+| Models (optional, `[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
 | Jobs | `job_status`, `cancel_job` |
 
 Long runs are background jobs. A call waits `wait_seconds` (default 45) and either returns
 the result or `{"status": "running", "job_id": ...}`, to be polled with `job_status`.
 
-## Model hardware: GGUF in, verified accelerator out
+## Optional: model hardware, GGUF in, verified accelerator out
 
-The goal: given a `.gguf` model, an agent designs FPGA hardware that runs it. These tools give it
+Install with `.[models]`. The goal: given a `.gguf` model, an agent designs FPGA hardware that runs it. These tools give it
 the facts and the correctness loop. Any AMD/Xilinx device Vivado supports works: the part is just a field in `fpga.json`; the Kria KV260 is
 the reference board. The agent writes the RTL; this repo provides the tools and the golden reference.
 
