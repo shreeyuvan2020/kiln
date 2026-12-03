@@ -38,7 +38,7 @@ def create_server(vivado_only: bool = False):
 
     tools = active_tools(vivado_only)
     with_models = any(name in tools for name in MODEL_TOOLS)
-    server = MCPServer("vivado-llm", instructions=INSTRUCTIONS + ("\n" + MODEL_INSTRUCTIONS if with_models else ""))
+    server = MCPServer("viviendo", instructions=INSTRUCTIONS + ("\n" + MODEL_INSTRUCTIONS if with_models else ""))
     for fn in tools.values():
         server.tool()(fn)
     return server

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import calls
-from vivado_llm import tools
+from viviendo import tools
 
 
 def test_environment_info_finds_fake_vivado():
@@ -21,7 +21,7 @@ def test_environment_info_reports_missing_vivado(monkeypatch):
 
 
 def test_finds_newest_install_in_old_and_2025_layouts(tmp_path, monkeypatch):
-    from vivado_llm import vivado
+    from viviendo import vivado
 
     for rel in ("Xilinx/Vivado/2024.2/bin", "Xilinx/2025.2/Vivado/bin", "Xilinx/2025.1/Vivado/bin"):
         exe = tmp_path / rel / "vivado"
@@ -154,7 +154,7 @@ def test_run_tcl_and_disable_switch(env, counter, monkeypatch):
     assert r["ok"] and "hello_from_user_tcl" in r["output"] and "braces { ok }" in r["output"]
     bad = tools.run_tcl(counter, "error {nope}")
     assert bad["ok"] is False and bad["messages"]["fatal"] == "nope"
-    monkeypatch.setenv("VIVADO_LLM_DISABLE_RUN_TCL", "1")
+    monkeypatch.setenv("VIVIENDO_DISABLE_RUN_TCL", "1")
     assert tools.run_tcl(counter, "puts x")["ok"] is False
 
 
@@ -228,7 +228,7 @@ def test_config_validation_blocks_tcl_injection(env, counter):
 
 
 def test_windows_paths_reach_tcl_with_forward_slashes(monkeypatch):
-    from vivado_llm import config, scripts
+    from viviendo import config, scripts
 
     win = r"C:\Users\me\fpga\demo\src\top.v"
     with pytest.raises(config.ToolError):                      # POSIX: a backslash is never allowed
@@ -302,7 +302,7 @@ def test_include_dir_from_headers(env):
 
 # ------------------------------------------------------------------- CLI/MCP
 def test_cli_call_and_tools(env):
-    base = [sys.executable, "-m", "vivado_llm"]
+    base = [sys.executable, "-m", "viviendo"]
     src = str(Path(__file__).parents[1] / "src")
     import os
     e = {**os.environ, "PYTHONPATH": src}
@@ -316,7 +316,7 @@ def test_cli_call_and_tools(env):
 
 def test_mcp_server_registers_every_tool():
     import asyncio
-    from vivado_llm.server import create_server
+    from viviendo.server import create_server
 
     server = create_server()
     listed = asyncio.run(server.list_tools())
@@ -330,7 +330,7 @@ def test_mcp_server_registers_every_tool():
 
 def test_vivado_only_leaves_out_model_tools(monkeypatch):
     import asyncio
-    from vivado_llm.server import create_server
+    from viviendo.server import create_server
 
     vivado = set(tools.TOOLS) - set(tools.MODEL_TOOLS)
     assert len(vivado) == 17 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
@@ -351,7 +351,7 @@ def test_vivado_only_leaves_out_model_tools(monkeypatch):
 def test_cli_vivado_only(env):
     import os
     e = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
-    base = [sys.executable, "-m", "vivado_llm"]
+    base = [sys.executable, "-m", "viviendo"]
     run = lambda *a: subprocess.run(base + list(a), env=e, capture_output=True, text=True)
     assert "gguf_inspect" in run("tools").stdout
     only = run("tools", "--vivado-only").stdout
