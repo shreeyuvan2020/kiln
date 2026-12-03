@@ -578,15 +578,21 @@ def _model_path(model: str) -> Path:
 
 
 @tool
-def gguf_inspect(model: str, board: str = "kv260") -> dict:
+def gguf_inspect(model: str, board: str = "kv260", ddr_gbps: float = 0, ddr_gb: float = 0, onchip_mb: float = 0) -> dict:
     """Describe a GGUF model for hardware design: architecture, hyperparameters (layers, dims, heads,
     KV heads, RoPE), tensor shapes and quantization types, bytes read per generated token, and how it
     fits `board` ('kv260', 'pynq_z2', or '' to skip): on-chip vs DDR, and a tokens/s ceiling.
 
     `model` is a .gguf path relative to the workspace. Shapes are GGUF order [in_features, out_features].
+    For any other board, give its memory: `ddr_gbps` (peak DDR bandwidth, GB/s), `ddr_gb` (DDR size) and
+    `onchip_mb` (BRAM/URAM/LUTRAM usable for weights); `board` is then ignored. Use ddr_gb=0 for no DDR.
     """
     from . import gguf_model
 
+    if ddr_gbps or ddr_gb or onchip_mb:
+        if min(ddr_gbps, ddr_gb, onchip_mb) < 0 or not (ddr_gbps and ddr_gb or onchip_mb):
+            raise ToolError("Custom board: give ddr_gbps and ddr_gb (and/or onchip_mb), all positive.")
+        board = {"ddr_gbps": ddr_gbps, "ddr_bytes": int(ddr_gb * (1 << 30)), "onchip_bytes": int(onchip_mb * 1e6)}
     return gguf_model.open_model(_model_path(model)).summary(board)
 
 

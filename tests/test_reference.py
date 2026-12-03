@@ -85,6 +85,11 @@ def test_gguf_inspect_reports_shapes_and_bandwidth(model_ws):
     assert r["bytes_read_per_token"] == r["weight_bytes"] - emb + emb // 512
     assert r["board"]["weights_fit_on_chip"] and "tokens_per_s_ceiling_peak_bw" not in r["board"]
     assert tools.gguf_inspect(model_ws, board="nope")["ok"] is False
+    # any other board: describe its memory instead of naming it
+    tiny = tools.gguf_inspect(model_ws, ddr_gbps=1.0, ddr_gb=1, onchip_mb=0.001)["board"]
+    assert tiny["board"] == "custom" and not tiny["weights_fit_on_chip"] and tiny["fits_in_ddr"]
+    assert tiny["tokens_per_s_ceiling_peak_bw"] == round(1e9 / r["bytes_read_per_token"], 1)
+    assert tools.gguf_inspect(model_ws, ddr_gbps=-1, ddr_gb=1)["ok"] is False
     assert tools.gguf_inspect("../outside.gguf")["ok"] is False
 
 

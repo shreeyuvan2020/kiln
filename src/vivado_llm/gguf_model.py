@@ -96,7 +96,7 @@ class GGUFModel:
         w = gguf.quants.dequantize(t.data, t.tensor_type).astype(np.float32, copy=False)
         return w.reshape([int(d) for d in reversed(t.shape)])
 
-    def summary(self, board: str) -> dict[str, Any]:
+    def summary(self, board: str | dict[str, Any]) -> dict[str, Any]:
         import gguf
 
         hp = self.hparams
@@ -144,10 +144,15 @@ class GGUFModel:
         return res
 
 
-def board_fit(board: str, weight_bytes: int, per_token: int, kv_bytes: int) -> dict[str, Any]:
-    b = BOARDS.get(board)
+def board_fit(board: str | dict[str, Any], weight_bytes: int, per_token: int, kv_bytes: int) -> dict[str, Any]:
+    """`board` is a name from BOARDS or a custom dict with ddr_gbps, ddr_bytes and onchip_bytes."""
+    if isinstance(board, dict):
+        b, board = board, "custom"
+    else:
+        b = BOARDS.get(board)
     if b is None:
-        raise ToolError(f"Unknown board {board!r}. Known: {sorted(BOARDS)}")
+        raise ToolError(f"Unknown board {board!r}. Known: {sorted(BOARDS)}, or describe your own with "
+                        "ddr_gbps, ddr_gb and onchip_mb.")
     peak = b["ddr_gbps"] * 1e9 / per_token
     onchip = weight_bytes <= b["onchip_bytes"]
     fits_ddr = weight_bytes + kv_bytes <= b["ddr_bytes"] * 0.75  # leave room for Linux on the ARM cores
