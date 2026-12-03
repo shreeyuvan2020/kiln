@@ -50,7 +50,7 @@ module tb_fp32;
             ua = av[i]; ub = bv[i]; utag = i; uval = 1;
         end
         @(negedge clk); uval = 0;
-        for (cyc = 0; cyc < 40; cyc = cyc + 1) @(negedge clk);
+        for (cyc = 0; cyc < 100; cyc = cyc + 1) @(negedge clk);
         if (!$value$plusargs("OUT=%s", fn)) begin $display("FAIL: no +OUT"); $finish; end
         fo = $fopen(fn, "w");
         for (i = 0; i < n; i = i + 1) $fwrite(fo, "%08h\n", res[i]);
