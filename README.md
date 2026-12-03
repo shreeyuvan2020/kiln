@@ -56,8 +56,8 @@ the result or `{"status": "running", "job_id": ...}`, to be polled with `job_sta
 ## Model hardware: GGUF in, verified accelerator out
 
 The goal: given a `.gguf` model, an agent designs FPGA hardware that runs it. These tools give it
-the facts and the correctness loop. Any AMD/Xilinx device Vivado supports works: the part is just a field in `fpga.json`. The Kria KV260 is the
-reference target; the blocks in `hdl/` are plain Verilog with no device-specific primitives.
+the facts and the correctness loop. Any AMD/Xilinx device Vivado supports works: the part is just a field in `fpga.json`; the Kria KV260 is
+the reference board. The agent writes the RTL; this repo provides the tools and the golden reference.
 
 - `gguf_inspect`: architecture, hyperparameters, tensor shapes and quantization formats, bytes
   read per token, and fit on `kv260` / `pynq_z2`, or on any board you describe with `ddr_gbps`, `ddr_gb`
@@ -85,28 +85,7 @@ Over many layers, tiny float differences flip occasional Q8_0 roundings, so on T
 any two correct implementations differ by ~0.5-1% in the logits (measured: perturbing the reference's
 own input by 1e-7 moves its logits that much). Compare stage by stage, where hardware is exact.
 
-## Verified blocks (`hdl/`)
-
-- `qmatvec.v`: Q4_0 (`W_BITS=4`) or Q8_0 (`W_BITS=8`) weights x Q8_0 activations -> float32, one
-  32-weight block per cycle, bit-exact with the `q8_0` reference (exact 128-bit accumulator, one
-  round-to-nearest-even), 13 cycles from the last block to the result. Vivado 2025.2 on the KV260
-  (xck26-sfvc784-2LV-c, out of context, Q4_0) meets 250 MHz after place and route (WNS +0.149 ns)
-  with 3,287 LUTs, 1,729 FFs, 2 DSPs and 4 BRAM36.
-- `layer_blocks.v`: the rest of a transformer layer, bit-exact with `hwmath` (tested by `tests/layer_vectors.py`
-  with `tb_layer.v`) and built from the pipelined float units in `fp32_units.v`. One input per cycle, 250 MHz.
-  Vivado 2025.2, xck26-sfvc784-2LV-c, out of context, post-route (defaults: rmsnorm K=256, softmax up to 256):
-
-  | Block | Does | Latency | WNS | LUTs | FFs | DSPs | BRAM36 |
-  |---|---|---|---|---|---|---|---|
-  | `rope_pair` | rotate one (x0, x1) pair with cos/sin | 8 | +0.755 ns | 977 | 912 | 8 | 0 |
-  | `silu_mul` | `(g / (1 + exp(-g))) * u` | 115 | +0.401 ns | 7,022 | 5,846 | 22 | 0 |
-  | `dot8_acc` | streaming dot product, any length, reference summation order | 21 after the last element | +0.288 ns | 3,321 | 2,561 | 2 | 0 |
-  | `rmsnorm` | `(x * 1/sqrt(mean(x*x) + eps)) * w`, buffers one vector | ~100 + K | +0.352 ns | 6,228 | 5,816 | 6 | 1 |
-  | `softmax` | `exp(s - max) / sum`, buffers one vector | 3 passes | +0.343 ns | 9,778 | 8,061 | 22 | 1 |
-
-  Weights and RoPE tables are inputs, so a model's own values are loaded by the caller.
-- `tb_qmatvec.v`: runs any entry of `manifest.json` `matmuls` and dumps `<stage>.hex` for
-  `compare_vectors`. See its header for the plusargs.
+## What fits on a KV260
 
 | Model | Weights | KV260 |
 |---|---|---|
@@ -142,8 +121,7 @@ Flows run in Vivado non-project batch mode, so the result depends only on files 
     uv pip install -e '.[dev]' && pytest
 
 `tests/fixtures/tiny_llama.gguf` is a tiny random GQA model (F32/Q8_0/Q4_0) with logits
-recorded from llama.cpp (F32 copy and quantized). `tests/test_hdl.py` simulates `hdl/` with Icarus
-Verilog (skipped when `iverilog` is missing). Regenerate both with `tests/fixtures/make_tiny_llama.py`.
+recorded from llama.cpp (F32 copy and quantized). Regenerate both with `tests/fixtures/make_tiny_llama.py`.
 
 Tests run the generated Tcl through `tclsh` against a fake Vivado (`tests/fake_vivado`),
 so they check script generation, job handling, parsing and the MCP server. They do **not**

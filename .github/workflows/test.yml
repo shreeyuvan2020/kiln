@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # tclsh runs the fake Vivado (tests/fake_vivado); iverilog runs tests/test_hdl.py.
-      - run: sudo apt-get update && sudo apt-get install -y tcl iverilog
+      # tclsh runs the fake Vivado (tests/fake_vivado).
+      - run: sudo apt-get update && sudo apt-get install -y tcl
       - run: pip install -e '.[dev]'
       - run: pytest -q -rs

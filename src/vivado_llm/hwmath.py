@@ -1,4 +1,4 @@
-"""Hardware float32 arithmetic: exactly what the RTL in hdl/ computes, in NumPy.
+"""Hardware float32 arithmetic: exactly what the hardware should compute (the golden model for RTL), in NumPy.
 
 Every float operation of the hardware is IEEE-754 binary32 with round-to-nearest-even, plus three
 simplifications that keep the circuits small:

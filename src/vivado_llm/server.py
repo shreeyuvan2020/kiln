@@ -22,7 +22,7 @@ make_test_vectors writes every intermediate stage to vectors/; testbenches read 
 and write build/sim/dump/<stage>.hex; compare_vectors names the first diverging stage. Build and verify
 one block at a time (matvec, RMSNorm, RoPE, attention, FFN) before composing them. Use
 activations='q8_0' for the hybrid format (integer Q4_0/Q8_0 x Q8_0 matmuls, float32 elsewhere): matmul
-stages must then match with rel_err 0. The repository's hdl/qmatvec.v is a verified matmul block.
+stages must then match with rel_err 0.
 """
 
 
