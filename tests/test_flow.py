@@ -4,6 +4,7 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
 from conftest import calls
 from vivado_llm import tools
 
@@ -224,6 +225,20 @@ def test_config_validation_blocks_tcl_injection(env, counter):
         r = tools.set_config(counter, bad)
         assert r["ok"] is False, bad
     assert json.loads((env / counter / "fpga.json").read_text())["part"] == "xc7a35ticsg324-1L"
+
+
+def test_windows_paths_reach_tcl_with_forward_slashes(monkeypatch):
+    from vivado_llm import config, scripts
+
+    win = r"C:\Users\me\fpga\demo\src\top.v"
+    with pytest.raises(config.ToolError):                      # POSIX: a backslash is never allowed
+        config.tcl_safe(win)
+    monkeypatch.setattr(config, "_WINDOWS", True)
+    assert config.tcl_safe(win) == "C:/Users/me/fpga/demo/src/top.v"
+    assert scripts._b(win) == "{C:/Users/me/fpga/demo/src/top.v}"
+    for bad in (r"C:\a\{b}.v", r"C:\a\b;c.v", "C:/a/$x.v"):  # injection characters still rejected
+        with pytest.raises(config.ToolError):
+            config.tcl_safe(bad)
 
 
 def test_set_config_null_resets_to_default(env, counter):

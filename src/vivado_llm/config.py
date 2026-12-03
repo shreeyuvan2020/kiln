@@ -64,9 +64,18 @@ def inside(path: Path, root: Path) -> bool:
         return False
 
 
+_WINDOWS = os.name == "nt"
+
+
 def tcl_safe(path: str | Path) -> str:
-    """Return the path unchanged if it can be put inside a Tcl {braced} word."""
+    """Return the path, ready to put inside a Tcl {braced} word, or raise if it cannot be.
+
+    On Windows the separators become "/" (Vivado's Tcl takes them, and "\\" is rejected below).
+    On POSIX a backslash is a real filename character and stays rejected.
+    """
     s = str(path)
+    if _WINDOWS:
+        s = s.replace("\\", "/")
     if _UNSAFE_PATH.search(s):
         raise ToolError(
             f"Path {s!r} contains a character that is not allowed in Vivado scripts "
