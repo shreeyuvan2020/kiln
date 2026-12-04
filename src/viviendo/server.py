@@ -34,7 +34,7 @@ def create_server():
 
     from .tools import TOOLS
 
-    server = MCPServer("vivado-llm", instructions=INSTRUCTIONS)
+    server = MCPServer("viviendo", instructions=INSTRUCTIONS)
     for fn in TOOLS.values():
         server.tool()(fn)
     return server

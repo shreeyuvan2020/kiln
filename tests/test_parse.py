@@ -1,4 +1,4 @@
-from vivado_llm import parse
+from viviendo import parse
 
 UTIL = """
 +-----------------+------+-------+------------+-----------+-------+

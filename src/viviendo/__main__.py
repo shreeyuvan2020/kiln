@@ -1,4 +1,4 @@
-"""CLI: `vivado-llm serve` (MCP over stdio), `vivado-llm tools`, `vivado-llm call <tool> '<json args>'`."""
+"""CLI: `viviendo serve` (MCP over stdio), `viviendo tools`, `viviendo call <tool> '<json args>'`."""
 import argparse
 import json
 import sys
@@ -8,7 +8,7 @@ def _call(name: str, raw: str) -> int:
     from .tools import TOOLS
 
     if name not in TOOLS:
-        print(json.dumps({"ok": False, "error": f"unknown tool {name!r}; see `vivado-llm tools`"}))
+        print(json.dumps({"ok": False, "error": f"unknown tool {name!r}; see `viviendo tools`"}))
         return 2
     try:
         args = json.loads(raw)
@@ -25,7 +25,7 @@ def _call(name: str, raw: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="vivado-llm", description=__doc__)
+    ap = argparse.ArgumentParser(prog="viviendo", description=__doc__)
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("serve", help="run the MCP server on stdio (default)")
     sub.add_parser("tools", help="list tools")
