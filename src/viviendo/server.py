@@ -1,12 +1,14 @@
 """MCP server exposing the tools in tools.py to an LLM agent."""
 
 INSTRUCTIONS = """\
-Design FPGAs with AMD Vivado, or with the open-source yosys + nextpnr flow for Lattice ECP5 boards.
-A project is a directory with fpga.json (toolchain, part, top module, ...), src/ (RTL: .v .sv .vhd),
-tb/ (testbenches), constraints/ (.xdc for Vivado, .lpf for ecp5). All paths are relative to it.
-fpga.json "toolchain" is "vivado" (default) or "ecp5" (Verilog / SystemVerilog only, part like
-"25k-CABGA256-6"). Pass toolchain to environment_info, list_parts and project_init to ask about or create
-an ecp5 project; every other tool follows the project's fpga.json.
+Design FPGAs with AMD Vivado, or with open-source yosys + nextpnr flows for Lattice ECP5, Lattice iCE40
+and Gowin. A project is a directory with fpga.json (toolchain, part, top module, ...), src/ (RTL: .v .sv
+.vhd), tb/ (testbenches), constraints/ (.xdc for Vivado; .lpf ecp5, .pcf ice40, .cst gowin). All paths are
+relative to it. fpga.json "toolchain" is "vivado" (default), "ecp5", "ice40" or "gowin"; the open-source ones
+take Verilog / SystemVerilog only and parts like "25k-CABGA256-6", "up5k-sg48", "GW1N-9C:GW1NR-LV9QN88PC6/I5"
+(list_parts shows the format). Pass toolchain to environment_info, list_parts and project_init to ask about
+or create a project for that toolchain; every other tool follows the project's fpga.json. Ask the user which
+board they have if you do not know: the pin constraints depend on it.
 
 Workflow:
 1. environment_info - is the toolchain available?
@@ -19,7 +21,8 @@ Workflow:
 6. If a call returns status 'running', poll job_status(job_id, wait_seconds=60) until done.
 7. Use get_report for detail (timing_paths for failing paths) and fix the RTL or constraints.
 Never claim a design works from a successful build alone: simulate it, and check timing_met.
-With ecp5, timing_met is only meaningful when the constraints name a clock (FREQUENCY in the .lpf, or clock_mhz).
+With the open-source toolchains, timing_met is only meaningful when a clock is given (FREQUENCY in an ecp5 .lpf,
+or clock_mhz in fpga.json); otherwise it is null and a warning says so.
 program_device writes to real hardware: only when the user asked.
 """
 

@@ -1,10 +1,10 @@
 # viviendo
 
-A wrapper around FPGA toolchains that lets an LLM agent design FPGAs: **AMD Vivado**, and the open-source
-**yosys + nextpnr** flow for **Lattice ECP5** boards (Icepi Zero, ULX3S, OrangeCrab, ...). It exposes them as 17
-tools over **MCP** (Model Context Protocol) and as a plain **CLI**. It works with any MCP-capable
-agent and any device Vivado supports. Three more tools for designing hardware around a GGUF model
-are optional (see below).
+A wrapper around FPGA toolchains that lets an LLM agent design FPGAs: **AMD Vivado** (any AMD/Xilinx
+device), and the open-source **yosys + nextpnr** flows for **Lattice ECP5** (Icepi Zero, ULX3S, OrangeCrab, ...),
+**Lattice iCE40** (iCEBreaker, ...) and **Gowin** (Tang Nano, ...). It exposes them as 17 tools over **MCP**
+(Model Context Protocol) and as a plain **CLI**; it works with any MCP-capable agent. Three more tools for
+designing hardware around a GGUF model are optional (see below).
 
 The agent never writes Tcl or parses 50 KB logs. It writes RTL, calls `simulate` / `build`,
 and gets back small JSON with errors (file and line), utilization, timing (WNS, `timing_met`),
@@ -29,26 +29,44 @@ Debian 13), run the server with `LIBRARY_PATH=/usr/lib/x86_64-linux-gnu`.
 
 ## Toolchains
 
-Set `"toolchain"` in `fpga.json` (or `project_init(..., toolchain="ecp5")`); every tool then does the right
-thing for it:
+Set `"toolchain"` in `fpga.json` (or `project_init(..., toolchain="ice40")`); every tool then does the right
+thing for it. Not supported: Intel/Altera (Quartus), Microchip, Efinix, Lattice Nexus and other families
+without an entry in `src/viviendo/oss.py` (a family is a table row, plus its part-name pattern, if nextpnr
+supports it).
 
-| | `vivado` (default) | `ecp5` |
+| `toolchain` | Devices | `part` example | Constraints | Bitstream | Tools |
+|---|---|---|---|---|---|
+| `vivado` (default) | AMD/Xilinx: 7 series, UltraScale(+), Zynq, Versal | `xck26-sfvc784-2LV-c` (see `list_parts`) | `.xdc` | `.bit` | Vivado, xsim |
+| `ecp5` | Lattice ECP5 | `25k-CABGA256-6` | `.lpf` | `.bit` | yosys, nextpnr-ecp5, ecppack |
+| `ice40` | Lattice iCE40 | `up5k-sg48` | `.pcf` | `.bin` | yosys, nextpnr-ice40, icepack |
+| `gowin` | Gowin GW1N / GW2A | `GW1N-9C:GW1NR-LV9QN88PC6/I5` | `.cst` | `.fs` | yosys, nextpnr-gowin, gowin_pack (Apicula) |
+
+Differences between `vivado` and the open-source ones:
+
+| | `vivado` | `ecp5` / `ice40` / `gowin` |
 |---|---|---|
-| Tools | Vivado, xsim | yosys, nextpnr-ecp5, ecppack, Icarus Verilog, openFPGALoader |
-| `part` | `xck26-sfvc784-2LV-c` (see `list_parts`) | `25k-CABGA256-6`: device, package, speed grade |
-| Constraints | `.xdc` | `.lpf`; or `clock_mhz` in `fpga.json` |
 | Sources | Verilog, SystemVerilog, VHDL | Verilog, SystemVerilog |
-| `build` results | utilization, WNS / `timing_met`, power | cell counts, device resources, per-clock fmax and slack, `timing_met` |
-| `get_report` | all report kinds | `utilization`, `timing_summary`, `timing_paths` (from nextpnr's report) |
-| `simulate` | xsim (`run_for` works) | Icarus Verilog (the testbench ends with `$finish`) |
+| Clock | `create_clock` in the `.xdc` | `FREQUENCY` in the `.lpf` (ecp5), else `clock_mhz` in `fpga.json` |
+| `build` results | utilization, WNS / `timing_met`, power | cell counts, device resources, per-clock fmax and slack, `timing_met` (no power) |
+| `get_report` | all report kinds | `utilization`, `timing_summary`, `timing_paths` (nextpnr's report: one path per clock domain) |
+| `check_syntax`, `simulate` | xvlog, xsim (`run_for` works) | Icarus Verilog (the testbench ends with `$finish`) |
 | `program_device` | Vivado hardware manager | openFPGALoader (`board` or `cable`, `flash`) |
 | `run_tcl` | yes | no |
 
-Install the ECP5 tools with `apt install yosys nextpnr-ecp5 fpga-trellis openfpgaloader iverilog` or the
-[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build); `environment_info(toolchain="ecp5")` checks them.
-With ECP5, pins you leave out of the `.lpf` are placed by nextpnr (fine for experiments, not for a board);
-`program_device` is untested on real hardware. Debian's openFPGALoader 0.13 does not know `icepi-zero`: use a newer
-one, or `cable="ft231X"`.
+`environment_info(toolchain=...)` checks the tools and says how to install what is missing:
+
+    apt install yosys nextpnr-ecp5 fpga-trellis openfpgaloader iverilog         # ecp5
+    apt install yosys nextpnr-ice40 fpga-icestorm openfpgaloader iverilog       # ice40
+    apt install yosys nextpnr-gowin openfpgaloader iverilog; pip install apycula==0.8.2   # gowin
+
+or use the [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build), which has matching versions of all of
+them. `gowin_pack` from Apicula must match nextpnr-gowin: Debian's nextpnr-gowin 0.7 works with `apycula==0.8.2`;
+newer Apicula releases reject its output.
+
+Checked with the real tools in this repo's tests: ECP5 on the Icepi Zero blinky, iCE40 (`up5k-sg48`) and Gowin
+(Tang Nano 9K, `GW1N-9C`) on a counter. With the open-source flows, pins left out of the constraints are placed by
+nextpnr (fine for experiments, not for a board); `program_device` is untested on real hardware for all of them.
+Debian's openFPGALoader 0.13 does not know `icepi-zero`: use a newer one, or `cable="ft231X"`.
 
 ## Use with an agent (MCP)
 

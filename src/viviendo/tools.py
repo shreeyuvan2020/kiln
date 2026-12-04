@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from . import ecp5, parse, scripts, vivado
+from . import oss, parse, scripts, vivado
 from .config import (
     BUILD_DIR, CONFIG_NAME, DEFAULTS, IDENT, SIM_TIME, TOOLCHAINS, Project, ToolError, inside,
     resolve_project_dir, tcl_safe, validate, workspace_root,
@@ -80,7 +80,7 @@ def _write_script(p: Project, name: str, text: str) -> Path:
 
 def _base(p: Project, job: Job, require_marker: bool) -> tuple[str, dict[str, Any]]:
     text = job.log_path.read_text(errors="replace") if job.log_path.exists() else ""
-    msgs = (ecp5.parse_messages if p.cfg["toolchain"] == "ecp5" else parse.parse_messages)(text, p.root)
+    msgs = (parse.parse_messages if p.cfg["toolchain"] == "vivado" else oss.parse_messages)(text, p.root)
     completed = job.status == "succeeded" and (not require_marker or "@@DONE" in text)
     ok = completed and not msgs["counts"]["errors"]
     res: dict[str, Any] = {
@@ -146,7 +146,7 @@ def _results(p: Project) -> dict[str, Any]:
 
 def _clear_outputs(p: Project) -> None:
     shutil.rmtree(p.reports, ignore_errors=True)
-    for pat in ("*.dcp", "*.bit", "*.config", "synth.json"):
+    for pat in ("*.dcp", "*.bit", "*.bin", "*.fs", "*.config", "*.asc", "*.json"):
         for f in p.build.glob(pat):
             f.unlink()
 
@@ -162,20 +162,21 @@ def _toolchain(name: str) -> str:
 def environment_info(toolchain: str = "vivado") -> dict:
     """Report whether the toolchain is installed and usable, its version, and the workspace directory.
 
-    `toolchain`: 'vivado' (AMD, default) or 'ecp5' (open source for Lattice ECP5: yosys, nextpnr-ecp5,
-    ecppack, iverilog, openFPGALoader). Call this first. If tools are missing, tell the user how to
-    install them (the result says how).
+    `toolchain`: 'vivado' (AMD, default), or an open-source flow: 'ecp5' (Lattice ECP5), 'ice40' (Lattice
+    iCE40), 'gowin' (Gowin); these need yosys, nextpnr, a bitstream packer, iverilog, and openFPGALoader to
+    program. Call this first. If tools are missing, tell the user how to install them (the result says how).
     """
     info: dict[str, Any] = {"ok": True, "workspace": str(workspace_root()), "running_jobs": [
         {"job_id": j.id, "kind": j.kind} for j in MANAGER._jobs.values() if not j.done.is_set()
     ]}
-    if _toolchain(toolchain) == "ecp5":
-        tools = {t: {"path": shutil.which(t), "version": ecp5.version(t)} for t in ecp5.TOOLS}
-        needed = ("yosys", "nextpnr-ecp5", "ecppack", "iverilog", "vvp")
+    if _toolchain(toolchain) != "vivado":
+        f = oss.family(toolchain)
+        needed = oss.required_tools(f)
+        tools = {t: {"path": shutil.which(t), "version": oss.version(t)} for t in (*needed, *oss.OPTIONAL_TOOLS)}
         missing = [t for t in needed if not tools[t]["path"]]
-        info.update(toolchain="ecp5", ecp5_found=not missing, tools=tools)
+        info.update(toolchain=toolchain, tools_found=not missing, tools=tools)
         if missing:
-            info["problem"] = f"Missing {missing}. {ecp5.INSTALL_HINT}"
+            info["problem"] = f"Missing {missing}. {oss.install_hint(toolchain)}"
         elif not tools["openFPGALoader"]["path"]:
             info["note"] = "openFPGALoader is not installed: building works, program_device does not."
         return info
@@ -197,11 +198,11 @@ def list_parts(pattern: str = "xc7a35t*", limit: int = 50, toolchain: str = "viv
     """Search Vivado's device list. `pattern` is a glob such as 'xc7a*csg324*' or 'xczu*'.
 
     The part names returned go into fpga.json's "part" field (e.g. xc7a35ticsg324-1L).
-    Starts Vivado, so it takes several seconds. With toolchain='ecp5', `pattern` and `limit` are
-    ignored and the ECP5 devices, packages and speed grades are listed (part: "25k-CABGA256-6").
+    Starts Vivado, so it takes several seconds. With an open-source toolchain ('ecp5', 'ice40', 'gowin'),
+    `pattern` and `limit` are ignored and the part-name format, devices and examples are listed.
     """
-    if _toolchain(toolchain) == "ecp5":
-        return {"ok": True, **ecp5.devices()}
+    if _toolchain(toolchain) != "vivado":
+        return {"ok": True, **oss.devices(toolchain)}
     if not re.fullmatch(r"[A-Za-z0-9_\-*?]+", pattern):
         raise ToolError("pattern may only contain letters, digits, _ - * ?")
     with tempfile.TemporaryDirectory() as d:
@@ -263,10 +264,11 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
     `project` is a directory path relative to the workspace. `template`: 'empty', or 'counter'
     (a working 8-bit counter + self-checking testbench + clock constraint, synthesised
     out-of-context so it needs no pin assignments; good for checking the toolchain).
-    `toolchain`: 'vivado' (AMD, default) or 'ecp5' (open source for Lattice ECP5; part like
-    "25k-CABGA256-6", constraints in .lpf; the counter template then leaves its pins to nextpnr).
+    `toolchain`: 'vivado' (AMD, default), or 'ecp5' / 'ice40' / 'gowin' (open source: yosys + nextpnr;
+    parts like "25k-CABGA256-6", "up5k-sg48", "GW1N-9C:GW1NR-LV9QN88PC6/I5"; constraints in .lpf / .pcf /
+    .cst). The counter template then leaves its pins to nextpnr and targets 100 MHz.
     """
-    ecp = _toolchain(toolchain) == "ecp5"
+    open_source = _toolchain(toolchain) != "vivado"
     if template not in ("empty", "counter"):
         raise ToolError("template must be 'empty' or 'counter'")
     root = resolve_project_dir(project)
@@ -276,22 +278,28 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
     name = re.sub(r"[^A-Za-z0-9_]", "_", root.name) or "design"
     if not IDENT.match(name):
         name = "d_" + name
-    default_part = ("25k-CABGA256-6" if ecp else "xc7a35ticsg324-1L") if template == "counter" else ""
+    default_part = (oss.family(toolchain).examples[0] if open_source else "xc7a35ticsg324-1L") if template == "counter" else ""
     cfg: dict[str, Any] = {"name": name, "part": part or default_part, "top": top}
-    if ecp:
-        cfg["toolchain"] = "ecp5"
+    if open_source:
+        cfg["toolchain"] = toolchain
     if template == "counter":
         cfg.update(top="top")
-        if not ecp:
+        if not open_source:
             cfg.update(out_of_context=True)
+        elif not oss.family(toolchain).clock_in_constraints:
+            cfg.update(clock_mhz=100)          # no clock constraint in this format: nextpnr gets --freq
     validate({**DEFAULTS, **cfg})
     for d in ("src", "tb", "constraints"):
         (root / d).mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
     files = [CONFIG_NAME]
     if template == "counter":
-        constraint = ("constraints/clock.lpf", _TEMPLATE_LPF) if ecp else ("constraints/clock.xdc", _TEMPLATE_XDC)
-        for rel, text in (("src/top.v", _TEMPLATE_TOP), ("tb/tb.v", _TEMPLATE_TB), constraint):
+        files_to_write = [("src/top.v", _TEMPLATE_TOP), ("tb/tb.v", _TEMPLATE_TB)]
+        if not open_source:
+            files_to_write.append(("constraints/clock.xdc", _TEMPLATE_XDC))
+        elif toolchain == "ecp5":
+            files_to_write.append(("constraints/clock.lpf", _TEMPLATE_LPF))
+        for rel, text in files_to_write:
             (root / rel).write_text(text)
             files.append(rel)
     return {"ok": True, "project": str(root), "files": files, "next": "write_file the HDL into src/, tb/, constraints/, then check_syntax / simulate / build."}
@@ -312,7 +320,7 @@ def get_config(project: str = "") -> dict:
     if not tb:
         warnings.append("No testbench files match 'sim_sources'.")
     if not cons and not p.cfg["out_of_context"]:
-        ext = ".lpf" if p.cfg["toolchain"] == "ecp5" else ".xdc"
+        ext = ".xdc" if p.cfg["toolchain"] == "vivado" else oss.fam(p).constraints
         warnings.append(f"No {ext} constraints: pins and clocks are unconstrained, so a bitstream will not be usable.")
     return {
         "ok": True, "config": p.cfg, "warnings": warnings,
@@ -327,7 +335,7 @@ def get_config(project: str = "") -> dict:
 def set_config(project: str, updates: dict[str, Any]) -> dict:
     """Merge `updates` into fpga.json (validated). A value of null resets that key to its default.
 
-    Keys: name, toolchain (vivado | ecp5), part, clock_mhz (ecp5), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
+    Keys: name, toolchain (vivado | ecp5 | ice40 | gowin), part, clock_mhz (open-source flows), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
     generics, defines, out_of_context, directives {synth,opt,place,phys_opt,route}, phys_opt,
     flatten_hierarchy, jobs, sim_unisim.
     """
@@ -408,7 +416,7 @@ def clean(project: str = "") -> dict:
 # ------------------------------------------------------------- checks & flows
 @tool
 def check_syntax(project: str = "", include_testbench: bool = False, wait_seconds: float = DEFAULT_WAIT) -> dict:
-    """Fast compile-only check of the HDL with xvlog/xvhdl, or iverilog for ecp5 (seconds). Errors include file and line.
+    """Fast compile-only check of the HDL with xvlog/xvhdl, or iverilog for the open-source toolchains (seconds). Errors include file and line.
 
     Catches syntax and many semantic errors but not elaboration problems such as unresolved
     modules or port mismatches; `build(until='rtl')` elaborates the whole design.
@@ -420,8 +428,8 @@ def check_syntax(project: str = "", include_testbench: bool = False, wait_second
     lint = p.build / "lint"
     shutil.rmtree(lint, ignore_errors=True)
     lint.mkdir(parents=True)
-    if p.cfg["toolchain"] == "ecp5":
-        steps = ecp5.compile_steps(p, ss, lint)
+    if p.cfg["toolchain"] != "vivado":
+        steps = oss.compile_steps(p, ss, lint)
     else:
         steps = scripts.compile_steps(p, ss, vivado.find_tool, lint)
 
@@ -439,7 +447,7 @@ def simulate(
     timeout_seconds: float = 600, wait_seconds: float = DEFAULT_WAIT,
 ) -> dict:
     """Compile, elaborate and run a testbench in the Vivado simulator (xsim) in batch mode, or in Icarus
-    Verilog (iverilog + vvp) with toolchain ecp5.
+    Verilog (iverilog + vvp) with an open-source toolchain.
 
     The testbench must print something matching `pass_regex` (default: PASS / PASSED) when it
     succeeds and something matching `fail_regex` (default: FAIL, ERROR, Fatal, assertion
@@ -464,11 +472,11 @@ def simulate(
     sim_dir = p.build / "sim"
     shutil.rmtree(sim_dir, ignore_errors=True)
     sim_dir.mkdir(parents=True)
-    ecp = p.cfg["toolchain"] == "ecp5"
+    ecp = p.cfg["toolchain"] != "vivado"
     if ecp:
         if run_for:
-            raise ToolError("run_for is not supported with toolchain ecp5: end the run in the testbench with $finish.")
-        steps = ecp5.sim_steps(p, ss, top, sim_dir)
+            raise ToolError(f"run_for is not supported with toolchain {p.cfg['toolchain']}: end the run in the testbench with $finish.")
+        steps = oss.sim_steps(p, ss, top, sim_dir)
     else:
         steps, batch = scripts.sim_steps(p, ss, top, run_for or None, vivado.find_tool, vivado.install_root(), sim_dir)
         (sim_dir / "vl_run.tcl").write_text(batch)
@@ -493,17 +501,17 @@ def simulate(
 def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
     """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'impl' (place & route), 'bitstream'.
 
-    Vivado, or yosys + nextpnr-ecp5 + ecppack with toolchain ecp5. Returns errors/warnings with
+    Vivado, or yosys + nextpnr + the packer with an open-source toolchain. Returns errors/warnings with
     file:line, resource utilisation, timing (wns, timing_met) and, for Vivado, power. Implementation
     can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...).
-    Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf).
+    Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf; clock_mhz).
     """
     p = Project.load(project)
-    ecp = p.cfg["toolchain"] == "ecp5"
+    ecp = p.cfg["toolchain"] != "vivado"
     if ecp:
         ss = p.design_files()
-        steps = ecp5.build_steps(p, ss, until, p.build / "scripts" / f"build_{until}.ys")
-        text = ecp5.yosys_script(p, ss, until)
+        steps = oss.build_steps(p, ss, until, p.build / "scripts" / f"build_{until}.ys")
+        text = oss.yosys_script(p, ss, until)
         _clear_outputs(p)
         p.reports.mkdir(parents=True, exist_ok=True)
         _write_script(p, f"build_{until}.ys", text)
@@ -516,12 +524,12 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
     def finalize(job: Job) -> dict:
         text, res = _base(p, job, require_marker=not ecp)
         if ecp:
-            res["stages_completed"] = ecp5.stages_completed(text, job.status == "succeeded", until)
-            res["results"] = ecp5.results(p)
+            res["stages_completed"] = oss.stages_completed(text, job.status == "succeeded", until)
+            res["results"] = oss.results(p)
         else:
             res["stages_completed"] = parse.stages_done(text)
             res["results"] = _results(p)
-        res["artifacts"] = sorted(p.rel(f) for pat in ("*.bit", "*.dcp", "*.config") for f in p.build.glob(pat))
+        res["artifacts"] = sorted(p.rel(f) for pat in ("*.bit", "*.bin", "*.fs", "*.dcp", "*.config", "*.asc") for f in p.build.glob(pat))
         timing = res["results"].get("timing", {})
         if res["ok"] and timing.get("timing_met") is False:
             res["hint"] = "Build finished but timing is NOT met (negative WNS). Use get_report kind=timing_paths, then fix RTL, relax the clock, or set directives."
@@ -537,10 +545,10 @@ _PARSERS: dict[str, Callable[[str], Any]] = {
 }
 
 
-def _ecp5_report(p: Project, kind: str, stage: str, max_chars: int) -> dict:
-    """get_report for toolchain ecp5: everything comes from the last build (yosys stat, nextpnr's report)."""
+def _oss_report(p: Project, kind: str, stage: str, max_chars: int) -> dict:
+    """get_report for the open-source toolchains: everything comes from the last build (yosys stat, nextpnr's report)."""
     if kind not in ("utilization", "timing_summary", "timing_paths"):
-        raise ToolError("With toolchain ecp5 get_report supports utilization (stage synth: cell counts; "
+        raise ToolError(f"With toolchain {p.cfg['toolchain']} get_report supports utilization (stage synth: cell counts; "
                         "route: device resources), timing_summary and timing_paths (nextpnr's report: one "
                         "critical path per clock domain; n, delay_type and regenerate do not apply).")
     if kind == "utilization" and stage == "synth":
@@ -548,17 +556,17 @@ def _ecp5_report(p: Project, kind: str, stage: str, max_chars: int) -> dict:
         if not f.is_file():
             raise ToolError(f"{p.rel(f)} does not exist. Run build first.")
         text = f.read_text(errors="replace")
-        parsed: Any = ecp5.parse_stat(text)
+        parsed: Any = oss.parse_stat(text)
     else:
         if stage == "synth":
             raise ToolError(f"{kind} exists only for stage='route': run build(until='impl').")
-        pnr = ecp5.read_pnr(p)
+        pnr = oss.read_pnr(p)
         f = p.reports / "pnr.json"
         if pnr is None:
             raise ToolError(f"{p.rel(f)} does not exist. Run build(until='impl') first.")
         text = f.read_text(errors="replace")
-        parsed = {"utilization": ecp5.parse_utilization, "timing_summary": ecp5.parse_timing,
-                  "timing_paths": ecp5.parse_paths}[kind](pnr)
+        parsed = {"utilization": lambda d: oss.parse_utilization(d, oss.fam(p).key_resources),
+                  "timing_summary": oss.parse_timing, "timing_paths": oss.parse_paths}[kind](pnr)
     clipped, truncated = parse.clip(text, max_chars)
     return {"ok": True, "kind": kind, "stage": stage, "file": p.rel(f), "parsed": parsed, "text": clipped, "truncated": truncated}
 
@@ -579,8 +587,8 @@ def get_report(
     p = Project.load(project)
     if stage not in ("synth", "route"):
         raise ToolError("stage must be 'synth' or 'route'")
-    if p.cfg["toolchain"] == "ecp5":
-        return _ecp5_report(p, kind, stage, max_chars)
+    if p.cfg["toolchain"] != "vivado":
+        return _oss_report(p, kind, stage, max_chars)
     if kind == "route_status" and stage != "route":
         raise ToolError("route_status exists only for stage='route'")
     name = "route_status" if kind == "route_status" else f"{stage}_{kind}"
@@ -651,7 +659,7 @@ def program_device(project: str = "", bitstream: str = "", device_index: int = 0
                    board: str = "", cable: str = "", flash: bool = False) -> dict:
     """Program a connected FPGA board over JTAG. This changes real hardware: the user must have asked for it.
 
-    Requires confirm=true. `bitstream` defaults to build/<top>.bit. With toolchain ecp5 it runs
+    Requires confirm=true. `bitstream` defaults to build/<top>.bit (.bin for ice40, .fs for gowin). With an open-source toolchain it runs
     openFPGALoader: give `board` (its -b name, e.g. 'ulx3s'; newer versions know 'icepi-zero') or `cable`
     (its -c name, e.g. 'ft231X'); `flash` writes the board's flash instead of SRAM (SRAM is lost at power-off).
     `device_index` is for Vivado only.
@@ -659,17 +667,18 @@ def program_device(project: str = "", bitstream: str = "", device_index: int = 0
     p = Project.load(project)
     if not confirm:
         raise ToolError("Programming hardware needs confirm=true. Only do this when the user asked for it.")
-    bit = _file_in_project(p.root, bitstream or f"{BUILD_DIR}/{p.cfg['top']}.bit", allow_build=True)
-    if not bit.is_file() or bit.suffix != ".bit":
-        raise ToolError(f"{p.rel(bit)} is not an existing .bit file. Run build(until='bitstream') first.")
-    ecp = p.cfg["toolchain"] == "ecp5"
+    ecp = p.cfg["toolchain"] != "vivado"
+    ext = oss.fam(p).bit_ext if ecp else ".bit"
+    bit = _file_in_project(p.root, bitstream or f"{BUILD_DIR}/{p.cfg['top']}{ext}", allow_build=True)
+    if not bit.is_file() or bit.suffix != ext:
+        raise ToolError(f"{p.rel(bit)} is not an existing {ext} file. Run build(until='bitstream') first.")
     if ecp:
         for v in (board, cable):
             if v and not re.fullmatch(r"[A-Za-z0-9_.\-]+", v):
                 raise ToolError("board and cable may only contain letters, digits, _ . -")
         if not (board or cable):
             raise ToolError("Say which board (e.g. board='ulx3s') or cable (e.g. cable='ft231X'); `openFPGALoader --list-boards` lists them.")
-        steps = [Step("openFPGALoader", ecp5.program_argv(bit, board, cable, flash), p.build)]
+        steps = [Step("openFPGALoader", oss.program_argv(bit, board, cable, flash), p.build)]
     else:
         script = _write_script(p, "program.tcl", scripts.program_tcl(bit, device_index))
         steps = [Step("vivado", vivado.vivado_argv(script), p.build)]

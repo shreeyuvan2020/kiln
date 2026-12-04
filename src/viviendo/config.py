@@ -19,7 +19,7 @@ BUILD_DIR = "build"
 
 DEFAULTS: dict[str, Any] = {
     "name": "design",
-    "toolchain": "vivado",   # vivado (AMD) | ecp5 (open source: yosys + nextpnr-ecp5, Lattice ECP5)
+    "toolchain": "vivado",   # vivado (AMD) | ecp5 | ice40 | gowin (open source: yosys + nextpnr)
     "part": "",
     "top": "top",
     "sources": ["src/**/*.v", "src/**/*.sv", "src/**/*.vhd", "src/**/*.vhdl", "src/**/*.vh", "src/**/*.svh"],
@@ -35,7 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "phys_opt": True,
     "flatten_hierarchy": "",  # none | rebuilt | full ("" = Vivado default)
     "jobs": 4,
-    "clock_mhz": 0,          # ecp5 only: target frequency for nextpnr when the constraints give none
+    "clock_mhz": 0,          # open-source flows: nextpnr's target frequency when the constraints give none
     "sim_unisim": False,     # link Xilinx primitive models + glbl into simulation
 }
 
@@ -47,7 +47,7 @@ SIM_TIME = re.compile(r"^\d+\s*(fs|ps|ns|us|ms|s)$")
 _UNSAFE_PATH = re.compile(r"[{}\[\]$\"\\;\n\r\x00]")
 SOURCE_KINDS = {".v": "verilog", ".sv": "systemverilog", ".vhd": "vhdl", ".vhdl": "vhdl"}
 HEADER_EXTS = {".vh", ".svh"}
-TOOLCHAINS = ("vivado", "ecp5")
+TOOLCHAINS = ("vivado", "ecp5", "ice40", "gowin")   # oss.FAMILIES holds all but the first
 DIRECTIVE_STAGES = {"synth", "opt", "place", "phys_opt", "route"}
 
 
@@ -186,10 +186,14 @@ class Project:
         return ss
 
     def constraint_files(self) -> tuple[list[Path], list[str]]:
-        ext = ".lpf" if self.cfg["toolchain"] == "ecp5" else ".xdc"
+        if self.cfg["toolchain"] == "vivado":
+            ext = ".xdc"
+        else:
+            from .oss import fam
+            ext = fam(self).constraints
         patterns = self.cfg["constraints"]
-        if patterns == DEFAULTS["constraints"] and ext == ".lpf":
-            patterns = ["constraints/*.lpf"]
+        if patterns == DEFAULTS["constraints"] and ext != ".xdc":
+            patterns = [f"constraints/*{ext}"]
         files, empty = self.expand(patterns)
         for f in files:
             tcl_safe(f)
@@ -222,10 +226,11 @@ def validate(cfg: dict[str, Any]) -> None:
             need(not os.path.isabs(x) and ".." not in Path(x).parts, f"{key} entry {x!r} must be a relative path inside the project")
             tcl_safe(x)
     need(cfg["toolchain"] in TOOLCHAINS, f"toolchain must be one of {list(TOOLCHAINS)}")
-    if cfg["toolchain"] == "ecp5":
-        from .ecp5 import parse_part
+    if cfg["toolchain"] != "vivado":
+        from .oss import parse_part
+        need(isinstance(cfg["part"], str), "part must be a string")
         if cfg["part"]:
-            parse_part(cfg["part"]) if isinstance(cfg["part"], str) else need(False, "part must be a string")
+            parse_part(cfg["toolchain"], cfg["part"])
     else:
         need(isinstance(cfg["part"], str) and (cfg["part"] == "" or PART.match(cfg["part"])), "part must look like xc7a35ticsg324-1L")
     need(isinstance(cfg["clock_mhz"], (int, float)) and not isinstance(cfg["clock_mhz"], bool) and 0 <= cfg["clock_mhz"] <= 10000, "clock_mhz must be a number 0..10000")
