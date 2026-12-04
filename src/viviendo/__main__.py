@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="viviendo", description=__doc__)
     sub = ap.add_subparsers(dest="cmd")
     flags = argparse.ArgumentParser(add_help=False)
-    flags.add_argument("--vivado-only", action="store_true", help="only the Vivado tools, no GGUF / test-vector tools")
+    flags.add_argument("--vivado-only", action="store_true", help="leave out the GGUF / test-vector tools (the name predates the ecp5 toolchain)")
     sub.add_parser("serve", parents=[flags], help="run the MCP server on stdio (default)")
     sub.add_parser("tools", parents=[flags], help="list tools")
     c = sub.add_parser("call", parents=[flags], help="call one tool")

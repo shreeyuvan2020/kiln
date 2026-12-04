@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # tclsh runs the fake Vivado (tests/fake_vivado).
-      - run: sudo apt-get update && sudo apt-get install -y tcl
+      # tclsh runs the fake Vivado (tests/fake_vivado); the rest is the open-source ECP5 flow.
+      - run: sudo apt-get update && sudo apt-get install -y tcl yosys nextpnr-ecp5 fpga-trellis iverilog
       - run: pip install -e '.[dev]'
       - run: pytest -q -rs

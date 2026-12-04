@@ -1,11 +1,15 @@
 """MCP server exposing the tools in tools.py to an LLM agent."""
 
 INSTRUCTIONS = """\
-Design FPGAs with AMD Vivado. A project is a directory with fpga.json (part, top module, ...),
-src/ (RTL: .v .sv .vhd), tb/ (testbenches), constraints/ (.xdc). All paths are relative to it.
+Design FPGAs with AMD Vivado, or with the open-source yosys + nextpnr flow for Lattice ECP5 boards.
+A project is a directory with fpga.json (toolchain, part, top module, ...), src/ (RTL: .v .sv .vhd),
+tb/ (testbenches), constraints/ (.xdc for Vivado, .lpf for ecp5). All paths are relative to it.
+fpga.json "toolchain" is "vivado" (default) or "ecp5" (Verilog / SystemVerilog only, part like
+"25k-CABGA256-6"). Pass toolchain to environment_info, list_parts and project_init to ask about or create
+an ecp5 project; every other tool follows the project's fpga.json.
 
 Workflow:
-1. environment_info - is Vivado available?
+1. environment_info - is the toolchain available?
 2. project_init (template 'counter' is a working example), list_parts to pick the device, set_config.
 3. write_file the RTL, testbench and constraints.
 4. Iterate cheaply first: check_syntax -> simulate (testbench must print PASS/FAIL and $finish)
@@ -15,6 +19,7 @@ Workflow:
 6. If a call returns status 'running', poll job_status(job_id, wait_seconds=60) until done.
 7. Use get_report for detail (timing_paths for failing paths) and fix the RTL or constraints.
 Never claim a design works from a successful build alone: simulate it, and check timing_met.
+With ecp5, timing_met is only meaningful when the constraints name a clock (FREQUENCY in the .lpf, or clock_mhz).
 program_device writes to real hardware: only when the user asked.
 """
 

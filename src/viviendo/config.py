@@ -19,6 +19,7 @@ BUILD_DIR = "build"
 
 DEFAULTS: dict[str, Any] = {
     "name": "design",
+    "toolchain": "vivado",   # vivado (AMD) | ecp5 (open source: yosys + nextpnr-ecp5, Lattice ECP5)
     "part": "",
     "top": "top",
     "sources": ["src/**/*.v", "src/**/*.sv", "src/**/*.vhd", "src/**/*.vhdl", "src/**/*.vh", "src/**/*.svh"],
@@ -34,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
     "phys_opt": True,
     "flatten_hierarchy": "",  # none | rebuilt | full ("" = Vivado default)
     "jobs": 4,
+    "clock_mhz": 0,          # ecp5 only: target frequency for nextpnr when the constraints give none
     "sim_unisim": False,     # link Xilinx primitive models + glbl into simulation
 }
 
@@ -45,6 +47,7 @@ SIM_TIME = re.compile(r"^\d+\s*(fs|ps|ns|us|ms|s)$")
 _UNSAFE_PATH = re.compile(r"[{}\[\]$\"\\;\n\r\x00]")
 SOURCE_KINDS = {".v": "verilog", ".sv": "systemverilog", ".vhd": "vhdl", ".vhdl": "vhdl"}
 HEADER_EXTS = {".vh", ".svh"}
+TOOLCHAINS = ("vivado", "ecp5")
 DIRECTIVE_STAGES = {"synth", "opt", "place", "phys_opt", "route"}
 
 
@@ -183,11 +186,15 @@ class Project:
         return ss
 
     def constraint_files(self) -> tuple[list[Path], list[str]]:
-        files, empty = self.expand(self.cfg["constraints"])
+        ext = ".lpf" if self.cfg["toolchain"] == "ecp5" else ".xdc"
+        patterns = self.cfg["constraints"]
+        if patterns == DEFAULTS["constraints"] and ext == ".lpf":
+            patterns = ["constraints/*.lpf"]
+        files, empty = self.expand(patterns)
         for f in files:
             tcl_safe(f)
-            if f.suffix.lower() != ".xdc":
-                raise ToolError(f"Constraint file {self.rel(f)} must be .xdc")
+            if f.suffix.lower() != ext:
+                raise ToolError(f"Constraint file {self.rel(f)} must be {ext} for toolchain {self.cfg['toolchain']!r}")
         return files, empty
 
 
@@ -214,7 +221,14 @@ def validate(cfg: dict[str, Any]) -> None:
         for x in cfg[key]:
             need(not os.path.isabs(x) and ".." not in Path(x).parts, f"{key} entry {x!r} must be a relative path inside the project")
             tcl_safe(x)
-    need(isinstance(cfg["part"], str) and (cfg["part"] == "" or PART.match(cfg["part"])), "part must look like xc7a35ticsg324-1L")
+    need(cfg["toolchain"] in TOOLCHAINS, f"toolchain must be one of {list(TOOLCHAINS)}")
+    if cfg["toolchain"] == "ecp5":
+        from .ecp5 import parse_part
+        if cfg["part"]:
+            parse_part(cfg["part"]) if isinstance(cfg["part"], str) else need(False, "part must be a string")
+    else:
+        need(isinstance(cfg["part"], str) and (cfg["part"] == "" or PART.match(cfg["part"])), "part must look like xc7a35ticsg324-1L")
+    need(isinstance(cfg["clock_mhz"], (int, float)) and not isinstance(cfg["clock_mhz"], bool) and 0 <= cfg["clock_mhz"] <= 10000, "clock_mhz must be a number 0..10000")
     need(isinstance(cfg["top"], str) and IDENT.match(cfg["top"]), "top must be a module/entity name")
     need(isinstance(cfg["sim_top"], str) and IDENT.match(cfg["sim_top"]), "sim_top must be a module/entity name")
     need(isinstance(cfg["name"], str) and IDENT.match(cfg["name"]), "name must be an identifier")

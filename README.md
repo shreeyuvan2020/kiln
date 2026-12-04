@@ -1,6 +1,7 @@
 # viviendo
 
-A wrapper around AMD Vivado that lets an LLM agent design FPGAs. It exposes Vivado as 17
+A wrapper around FPGA toolchains that lets an LLM agent design FPGAs: **AMD Vivado**, and the open-source
+**yosys + nextpnr** flow for **Lattice ECP5** boards (Icepi Zero, ULX3S, OrangeCrab, ...). It exposes them as 17
 tools over **MCP** (Model Context Protocol) and as a plain **CLI**. It works with any MCP-capable
 agent and any device Vivado supports. Three more tools for designing hardware around a GGUF model
 are optional (see below).
@@ -14,10 +15,10 @@ power and artifacts.
     uv venv && uv pip install -e .             # the Vivado wrapper only; needs Python >= 3.10
     uv pip install -e '.[models]'              # optional: also the GGUF / test-vector tools
 
-Without the `models` extra, or with `viviendo serve --vivado-only`, only the 17 Vivado tools are
+Without the `models` extra, or with `viviendo serve --vivado-only`, only the 17 FPGA-flow tools (no GGUF / test-vector tools) are
 exposed (also for `viviendo tools` and `viviendo call`).
 
-Vivado must be installed separately (free WebPACK/Standard edition works for small
+For the Vivado toolchain, Vivado must be installed separately (free WebPACK/Standard edition works for small
 devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, then
 `/tools/Xilinx`, `/opt/Xilinx` and `~/Xilinx` in both install layouts, `Vivado/<version>`
 (up to 2024.2) and `<version>/Vivado` (2025.x); the newest version wins.
@@ -25,6 +26,29 @@ devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, t
 On Linux, xsim compiles and links each simulation with Vivado's bundled gcc. It needs
 `libc6-dev` (Debian/Ubuntu). If xelab fails with `cannot find crt1.o` (seen with 2025.2 on
 Debian 13), run the server with `LIBRARY_PATH=/usr/lib/x86_64-linux-gnu`.
+
+## Toolchains
+
+Set `"toolchain"` in `fpga.json` (or `project_init(..., toolchain="ecp5")`); every tool then does the right
+thing for it:
+
+| | `vivado` (default) | `ecp5` |
+|---|---|---|
+| Tools | Vivado, xsim | yosys, nextpnr-ecp5, ecppack, Icarus Verilog, openFPGALoader |
+| `part` | `xck26-sfvc784-2LV-c` (see `list_parts`) | `25k-CABGA256-6`: device, package, speed grade |
+| Constraints | `.xdc` | `.lpf`; or `clock_mhz` in `fpga.json` |
+| Sources | Verilog, SystemVerilog, VHDL | Verilog, SystemVerilog |
+| `build` results | utilization, WNS / `timing_met`, power | cell counts, device resources, per-clock fmax and slack, `timing_met` |
+| `get_report` | all report kinds | `utilization`, `timing_summary`, `timing_paths` (from nextpnr's report) |
+| `simulate` | xsim (`run_for` works) | Icarus Verilog (the testbench ends with `$finish`) |
+| `program_device` | Vivado hardware manager | openFPGALoader (`board` or `cable`, `flash`) |
+| `run_tcl` | yes | no |
+
+Install the ECP5 tools with `apt install yosys nextpnr-ecp5 fpga-trellis openfpgaloader iverilog` or the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build); `environment_info(toolchain="ecp5")` checks them.
+With ECP5, pins you leave out of the `.lpf` are placed by nextpnr (fine for experiments, not for a board);
+`program_device` is untested on real hardware. Debian's openFPGALoader 0.13 does not know `icepi-zero`: use a newer
+one, or `cable="ft231X"`.
 
 ## Use with an agent (MCP)
 
@@ -50,7 +74,7 @@ tools cannot leave it.
 |---|---|
 | Setup | `environment_info`, `list_parts`, `project_init`, `get_config`, `set_config` |
 | Files | `write_file`, `read_file`, `list_files`, `clean` |
-| Verify | `check_syntax` (xvlog/xvhdl), `simulate` (xsim), `build(until=rtl\|synth\|impl\|bitstream)` |
+| Verify | `check_syntax` (xvlog/xvhdl, or iverilog), `simulate` (xsim, or iverilog),  `build(until=rtl\|synth\|impl\|bitstream)` |
 | Analyse | `get_report` (utilization, timing_paths, power, drc, cdc, ...), `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
 | Models (optional, `[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |

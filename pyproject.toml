@@ -1,7 +1,7 @@
 [project]
 name = "viviendo"
 version = "0.1.0"
-description = "Wrapper around AMD Vivado that lets an LLM agent design FPGAs (MCP server + CLI)"
+description = "Wrapper around FPGA toolchains (AMD Vivado, open-source Lattice ECP5) that lets an LLM agent design FPGAs (MCP server + CLI)"
 requires-python = ">=3.10"
 dependencies = ["mcp>=1.2"]
 

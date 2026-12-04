@@ -196,9 +196,9 @@ def parse_route_status(text: str) -> dict[str, int]:
     return out
 
 
-def parse_sim(text: str, pass_re: str, fail_re: str) -> dict[str, Any]:
-    """Judge an xsim run from its console output (the part after the @@STEP xsim marker)."""
-    run = text.rsplit("@@STEP xsim", 1)[-1]
+def parse_sim(text: str, pass_re: str, fail_re: str, step: str = "xsim") -> dict[str, Any]:
+    """Judge a simulation from its console output (the part after the @@STEP <step> marker)."""
+    run = text.rsplit(f"@@STEP {step}", 1)[-1]
     fails = [l.strip() for l in run.splitlines() if re.search(fail_re, l, re.M)]
     passed = bool(re.search(pass_re, run, re.M))
     if fails:
