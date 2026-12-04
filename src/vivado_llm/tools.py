@@ -531,12 +531,12 @@ def run_tcl(project: str, tcl: str, checkpoint: str = "", timeout_seconds: float
     checkpoint: '' (fresh session), 'synth' or 'route' to open that checkpoint first, so Tcl such as
     `report_timing -from [get_cells x*]` or `get_property SLICE_X [get_cells y]` works on the design.
     Output is returned in `output`. WARNING: Tcl can run arbitrary programs (`exec`); set
-    VIVIENDO_DISABLE_RUN_TCL=1 to turn this tool off.
+    VIVADO_LLM_DISABLE_RUN_TCL=1 to turn this tool off.
     """
     import os
 
-    if os.environ.get("VIVIENDO_DISABLE_RUN_TCL"):
-        raise ToolError("run_tcl is disabled on this server (VIVIENDO_DISABLE_RUN_TCL).")
+    if os.environ.get("VIVADO_LLM_DISABLE_RUN_TCL"):
+        raise ToolError("run_tcl is disabled on this server (VIVADO_LLM_DISABLE_RUN_TCL).")
     p = Project.load(project)
     ckpt = None
     if checkpoint:

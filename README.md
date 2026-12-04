@@ -1,4 +1,4 @@
-# viviendo
+# vivado-llm
 
 A wrapper around AMD Vivado that lets an LLM agent design FPGAs. It exposes Vivado as 17
 tools over **MCP** (Model Context Protocol) and as a plain **CLI**. It works with any MCP-capable
@@ -14,8 +14,8 @@ power and artifacts.
     uv venv && uv pip install -e .             # the Vivado wrapper only; needs Python >= 3.10
     uv pip install -e '.[models]'              # optional: also the GGUF / test-vector tools
 
-Without the `models` extra, or with `viviendo serve --vivado-only`, only the 17 Vivado tools are
-exposed (also for `viviendo tools` and `viviendo call`).
+Without the `models` extra, or with `vivado-llm serve --vivado-only`, only the 17 Vivado tools are
+exposed (also for `vivado-llm tools` and `vivado-llm call`).
 
 Vivado must be installed separately (free WebPACK/Standard edition works for small
 devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, then
@@ -31,17 +31,17 @@ Debian 13), run the server with `LIBRARY_PATH=/usr/lib/x86_64-linux-gnu`.
     {
       "mcpServers": {
         "vivado": {
-          "command": "/path/to/viviendo/.venv/bin/viviendo",
+          "command": "/path/to/vivado-llm/.venv/bin/vivado-llm",
           "args": ["serve"],
           "env": {
             "VIVADO_BIN": "/tools/Xilinx/Vivado/2024.2/bin",
-            "VIVIENDO_WORKSPACE": "/path/to/fpga-workspace"
+            "VIVADO_LLM_WORKSPACE": "/path/to/fpga-workspace"
           }
         }
       }
     }
 
-All projects live under `VIVIENDO_WORKSPACE` (default: the current directory). File
+All projects live under `VIVADO_LLM_WORKSPACE` (default: the current directory). File
 tools cannot leave it.
 
 ## Tools
@@ -110,16 +110,16 @@ Flows run in Vivado non-project batch mode, so the result depends only on files 
 
 ## CLI
 
-    viviendo tools
-    viviendo call project_init '{"project": "demo", "template": "counter"}'
-    viviendo call simulate     '{"project": "demo"}'
-    viviendo call build        '{"project": "demo", "until": "impl"}'
+    vivado-llm tools
+    vivado-llm call project_init '{"project": "demo", "template": "counter"}'
+    vivado-llm call simulate     '{"project": "demo"}'
+    vivado-llm call build        '{"project": "demo", "until": "impl"}'
 
 ## Safety
 
 - Everything in `fpga.json` that reaches a Tcl script is validated, and file paths are
   confined to the project (symlinks included).
-- `run_tcl` is arbitrary Tcl (it can `exec`). Disable it with `VIVIENDO_DISABLE_RUN_TCL=1`.
+- `run_tcl` is arbitrary Tcl (it can `exec`). Disable it with `VIVADO_LLM_DISABLE_RUN_TCL=1`.
 - `program_device` refuses to run without `confirm=true`.
 
 ## Tests

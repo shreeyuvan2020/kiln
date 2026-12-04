@@ -53,7 +53,7 @@ class ToolError(Exception):
 
 
 def workspace_root() -> Path:
-    return Path(os.environ.get("VIVIENDO_WORKSPACE") or os.getcwd()).resolve()
+    return Path(os.environ.get("VIVADO_LLM_WORKSPACE") or os.getcwd()).resolve()
 
 
 def inside(path: Path, root: Path) -> bool:

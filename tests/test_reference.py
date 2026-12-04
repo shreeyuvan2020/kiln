@@ -5,9 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from viviendo import tools
-from viviendo.gguf_model import GGUFModel
-from viviendo.reference import Reference
+from vivado_llm import tools
+from vivado_llm.gguf_model import GGUFModel
+from vivado_llm.reference import Reference
 
 FIX = Path(__file__).parent / "fixtures"
 TOKENS = [1, 5, 77, 300, 42, 9, 400, 13]  # same as fixtures/make_tiny_llama.py
@@ -46,7 +46,7 @@ def test_matvec_exact_is_correctly_rounded():
     """Exact rational sum vs the float32 result: no neighbouring float32 may be closer."""
     from fractions import Fraction
 
-    from viviendo import quant
+    from vivado_llm import quant
 
     rng = np.random.default_rng(0)
     f16 = lambda b: Fraction(float(np.array(b, np.uint16).view(np.float16)))
@@ -67,7 +67,7 @@ def test_matvec_exact_is_correctly_rounded():
 
 
 def test_quantize_q8_0_follows_llama_cpp():
-    from viviendo import quant
+    from vivado_llm import quant
 
     x = np.array([[0.5, -1.0, 0.25, 2.54] + [0.0] * 28, [0.0] * 32], dtype=np.float32)
     q, d = quant.quantize_q8_0(x)

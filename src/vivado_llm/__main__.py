@@ -1,4 +1,4 @@
-"""CLI: `viviendo serve` (MCP over stdio), `viviendo tools`, `viviendo call <tool> '<json args>'`.
+"""CLI: `vivado-llm serve` (MCP over stdio), `vivado-llm tools`, `vivado-llm call <tool> '<json args>'`.
 
 Add --vivado-only to leave out the GGUF / test-vector tools (they also drop out by themselves when the
 `models` extra is not installed)."""
@@ -11,7 +11,7 @@ def _call(name: str, raw: str, vivado_only: bool) -> int:
     from .tools import TOOLS, active_tools
 
     if name not in active_tools(vivado_only):
-        print(json.dumps({"ok": False, "error": f"unknown tool {name!r}; see `viviendo tools`"}))
+        print(json.dumps({"ok": False, "error": f"unknown tool {name!r}; see `vivado-llm tools`"}))
         return 2
     try:
         args = json.loads(raw)
@@ -28,7 +28,7 @@ def _call(name: str, raw: str, vivado_only: bool) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="viviendo", description=__doc__)
+    ap = argparse.ArgumentParser(prog="vivado-llm", description=__doc__)
     sub = ap.add_subparsers(dest="cmd")
     flags = argparse.ArgumentParser(add_help=False)
     flags.add_argument("--vivado-only", action="store_true", help="only the Vivado tools, no GGUF / test-vector tools")
