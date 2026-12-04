@@ -326,35 +326,3 @@ def test_mcp_server_registers_every_tool():
     build = next(t for t in tools_list if t.name == "build")
     schema = getattr(build, "input_schema", None) or build.inputSchema
     assert "until" in schema["properties"] and "project" not in schema.get("required", [])
-
-
-def test_vivado_only_leaves_out_model_tools(monkeypatch):
-    import asyncio
-    from vivado_llm.server import create_server
-
-    vivado = set(tools.TOOLS) - set(tools.MODEL_TOOLS)
-    assert len(vivado) == 17 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
-    assert set(tools.active_tools(vivado_only=True)) == vivado
-    assert set(tools.active_tools()) == set(tools.TOOLS)            # the dev install has the extras
-
-    server = create_server(vivado_only=True)
-    listed = asyncio.run(server.list_tools())
-    assert {t.name for t in getattr(listed, "tools", listed)} == vivado
-    assert "gguf" not in server.instructions and "gguf" in create_server().instructions
-
-    # the optional packages are missing: same result without asking
-    real = tools.importlib.util.find_spec
-    monkeypatch.setattr(tools.importlib.util, "find_spec", lambda m, *a: None if m == "gguf" else real(m, *a))
-    assert set(tools.active_tools()) == vivado
-
-
-def test_cli_vivado_only(env):
-    import os
-    e = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
-    base = [sys.executable, "-m", "vivado_llm"]
-    run = lambda *a: subprocess.run(base + list(a), env=e, capture_output=True, text=True)
-    assert "gguf_inspect" in run("tools").stdout
-    only = run("tools", "--vivado-only").stdout
-    assert "build" in only and "gguf_inspect" not in only
-    r = run("call", "--vivado-only", "gguf_inspect", '{"model": "x.gguf"}')
-    assert r.returncode == 2 and "unknown tool" in r.stdout

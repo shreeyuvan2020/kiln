@@ -16,9 +16,7 @@ Workflow:
 7. Use get_report for detail (timing_paths for failing paths) and fix the RTL or constraints.
 Never claim a design works from a successful build alone: simulate it, and check timing_met.
 program_device writes to real hardware: only when the user asked.
-"""
 
-MODEL_INSTRUCTIONS = """\
 Hardware for an LLM (.gguf): gguf_inspect gives the shapes, quant formats and board fit;
 make_test_vectors writes every intermediate stage to vectors/; testbenches read ../../vectors/<stage>.hex
 and write build/sim/dump/<stage>.hex; compare_vectors names the first diverging stage. Build and verify
@@ -28,21 +26,19 @@ stages must then match with rel_err 0.
 """
 
 
-def create_server(vivado_only: bool = False):
+def create_server():
     try:  # mcp >= 2
         from mcp.server.mcpserver import MCPServer
     except ImportError:  # mcp 1.x
         from mcp.server.fastmcp import FastMCP as MCPServer
 
-    from .tools import MODEL_TOOLS, active_tools
+    from .tools import TOOLS
 
-    tools = active_tools(vivado_only)
-    with_models = any(name in tools for name in MODEL_TOOLS)
-    server = MCPServer("vivado-llm", instructions=INSTRUCTIONS + ("\n" + MODEL_INSTRUCTIONS if with_models else ""))
-    for fn in tools.values():
+    server = MCPServer("vivado-llm", instructions=INSTRUCTIONS)
+    for fn in TOOLS.values():
         server.tool()(fn)
     return server
 
 
-def serve(vivado_only: bool = False) -> None:
-    create_server(vivado_only).run()  # stdio
+def serve() -> None:
+    create_server().run()  # stdio

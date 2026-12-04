@@ -1,16 +1,13 @@
-"""CLI: `vivado-llm serve` (MCP over stdio), `vivado-llm tools`, `vivado-llm call <tool> '<json args>'`.
-
-Add --vivado-only to leave out the GGUF / test-vector tools (they also drop out by themselves when the
-`models` extra is not installed)."""
+"""CLI: `vivado-llm serve` (MCP over stdio), `vivado-llm tools`, `vivado-llm call <tool> '<json args>'`."""
 import argparse
 import json
 import sys
 
 
-def _call(name: str, raw: str, vivado_only: bool) -> int:
-    from .tools import TOOLS, active_tools
+def _call(name: str, raw: str) -> int:
+    from .tools import TOOLS
 
-    if name not in active_tools(vivado_only):
+    if name not in TOOLS:
         print(json.dumps({"ok": False, "error": f"unknown tool {name!r}; see `vivado-llm tools`"}))
         return 2
     try:
@@ -30,27 +27,24 @@ def _call(name: str, raw: str, vivado_only: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="vivado-llm", description=__doc__)
     sub = ap.add_subparsers(dest="cmd")
-    flags = argparse.ArgumentParser(add_help=False)
-    flags.add_argument("--vivado-only", action="store_true", help="only the Vivado tools, no GGUF / test-vector tools")
-    sub.add_parser("serve", parents=[flags], help="run the MCP server on stdio (default)")
-    sub.add_parser("tools", parents=[flags], help="list tools")
-    c = sub.add_parser("call", parents=[flags], help="call one tool")
+    sub.add_parser("serve", help="run the MCP server on stdio (default)")
+    sub.add_parser("tools", help="list tools")
+    c = sub.add_parser("call", help="call one tool")
     c.add_argument("tool")
     c.add_argument("args", nargs="?", default="{}", help="JSON object of arguments")
     ns = ap.parse_args(argv)
-    vivado_only = getattr(ns, "vivado_only", False)
 
     if ns.cmd == "tools":
-        from .tools import active_tools
+        from .tools import TOOLS
 
-        for name, fn in active_tools(vivado_only).items():
+        for name, fn in TOOLS.items():
             print(f"{name:18} {(fn.__doc__ or '').strip().splitlines()[0]}")
         return 0
     if ns.cmd == "call":
-        return _call(ns.tool, ns.args, vivado_only)
+        return _call(ns.tool, ns.args)
     from .server import serve
 
-    serve(vivado_only)
+    serve()
     return 0
 
 
