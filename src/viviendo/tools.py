@@ -8,6 +8,7 @@ the tool waits `wait_seconds` and returns the finished result, or
 {"status": "running", "job_id": ...} to be polled with `job_status`.
 """
 import functools
+import importlib.util
 import json
 import re
 import shutil
@@ -24,6 +25,8 @@ from .config import (
 from .jobs import MANAGER, Job, Step, new_id
 
 TOOLS: dict[str, Callable] = {}
+# The GGUF / test-vector tools need the optional `models` extra (gguf, numpy); the rest only need Vivado.
+MODEL_TOOLS = ("gguf_inspect", "make_test_vectors", "compare_vectors")
 DEFAULT_WAIT = 45
 MAX_FILE_BYTES = 1_000_000
 PASS_RE = r"\bPASS(ED)?\b"
@@ -32,6 +35,14 @@ KEY_RESOURCES = {
     "Slice LUTs", "Slice Registers", "CLB LUTs", "CLB Registers", "LUT as Logic",
     "Block RAM Tile", "URAM", "DSPs", "Bonded IOB",
 }
+
+
+def active_tools(vivado_only: bool = False) -> dict[str, Callable]:
+    """The tools to expose: all of them, or only the Vivado ones when `vivado_only` is set or the
+    `models` extra (gguf, numpy) is not installed."""
+    if vivado_only or any(importlib.util.find_spec(m) is None for m in ("gguf", "numpy")):
+        return {k: v for k, v in TOOLS.items() if k not in MODEL_TOOLS}
+    return dict(TOOLS)
 
 
 def tool(fn: Callable) -> Callable:

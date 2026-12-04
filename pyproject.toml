@@ -3,13 +3,14 @@ name = "viviendo"
 version = "0.1.0"
 description = "Wrapper around AMD Vivado that lets an LLM agent design FPGAs (MCP server + CLI)"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.2", "gguf>=0.10", "numpy"]
+dependencies = ["mcp>=1.2"]
 
 [project.scripts]
 viviendo = "viviendo.__main__:main"
 
 [project.optional-dependencies]
-dev = ["pytest"]
+models = ["gguf>=0.10", "numpy"]   # gguf_inspect, make_test_vectors, compare_vectors
+dev = ["pytest", "gguf>=0.10", "numpy"]
 
 [build-system]
 requires = ["hatchling"]
