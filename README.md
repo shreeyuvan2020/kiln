@@ -1,7 +1,7 @@
 # kiln
 
 Lets an LLM agent design hardware through **MCP** or a plain **CLI**: FPGAs with **AMD Vivado** or the open-source
-yosys + nextpnr flows (**Lattice ECP5**, **iCE40**, **Gowin**), and ASICs (RTL to GDSII on sky130A) with
+yosys + nextpnr flows (**Lattice ECP5**, **iCE40**, **Gowin**), and ASICs (RTL to GDSII on sky130A or gf180mcuD) with
 [LibreLane](https://librelane.readthedocs.io). 17 tools, plus 3 optional ones for building hardware around a GGUF model.
 
 The agent never writes Tcl or parses 50 KB logs. It writes RTL, calls `simulate` / `build`, and gets back small JSON:
@@ -56,7 +56,7 @@ Set `"toolchain"` in `fpga.json` (or `project_init(..., toolchain="ice40")`).
 | `ecp5` | Lattice ECP5 | `25k-CABGA256-6` | `.lpf` | `.bit` | yosys, nextpnr-ecp5, ecppack |
 | `ice40` | Lattice iCE40 | `up5k-sg48` | `.pcf` | `.bin` | yosys, nextpnr-ice40, icepack |
 | `gowin` | Gowin GW1N / GW2A | `GW1N-9C:GW1NR-LV9QN88PC6/I5` | `.cst` | `.fs` | yosys, nextpnr-gowin, gowin_pack |
-| `asic` | SkyWater sky130A | `sky130A` (the PDK) | `.sdc` (optional) | GDSII | LibreLane |
+| `asic` | SkyWater sky130A; GlobalFoundries gf180mcuD (5 V, 5 metal layers, as on wafer.space) | `sky130A` or `gf180mcuD` (the PDK) | `.sdc` (optional) | GDSII | LibreLane |
 
 Not supported: Quartus, Microchip, Efinix, Lattice Nexus. A new nextpnr family is a table row in `src/kiln/oss.py`.
 
@@ -77,13 +77,13 @@ Verified with the real tools in this repo's tests: ECP5 (Icepi Zero blinky), iCE
 `program_device` is untested on real hardware. Debian's openFPGALoader 0.13 does not know `icepi-zero`: use a newer
 one or `cable="ft231X"`.
 
-### ASIC: LibreLane on sky130A
+### ASIC: LibreLane on sky130A and gf180mcuD
 
 Runs LibreLane's classic flow (lint, Yosys, place, CTS, route, STA on 9 corners, Magic / KLayout DRC, Netgen LVS,
 antenna check). Install LibreLane with [Nix](https://librelane.readthedocs.io/en/stable/installation/nix_installation/),
 clone `https://github.com/librelane/librelane`, and start the server with `LIBRELANE_DIR=/path/to/clone`: every command
 then runs in its `nix-shell`, which also provides the `iverilog` for `check_syntax` / `simulate`. Alternatively start
-the server from a shell where `librelane` is on `PATH`. The first build downloads the PDK (about 2 GB, to `~/.ciel`).
+the server from a shell where `librelane` is on `PATH`. The first build with a PDK downloads it (to `~/.ciel`; sky130A about 2 GB, gf180mcuD about 4 GB).
 
 - `clock_mhz` sets the clock (the port must be named `clk`, or set `CLOCK_PORT`). Any other LibreLane variable goes in
   the `asic` object of `fpga.json`, e.g. `{"FP_CORE_UTIL": 30}` (numbers, booleans, plain words, lists of those;
@@ -95,6 +95,16 @@ the server from a shell where `librelane` is on `PATH`. The first build download
   met; per-corner rows; `timing_met`), `power`, and `signoff` (DRC, LVS, antenna, slew / cap / fanout, Passed / Failed).
   Timing violations are not build errors. If detailed placement fails on a tiny design, lower `FP_CORE_UTIL`.
 - `get_report`: `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`.
+- `simulate(gate_level="functional" | "timing")` runs the routed netlist with the PDK's cell models and your testbench
+  (zero delay, or with the SDF of `sdf_corner`, default the PDK's `nom_tt` corner, annotated on the DUT; Icarus applies
+  the delays but not setup / hold checks, which STA covers). Run `build(until="impl")` first.
+- SRAM: on sky130A, `macros` in `fpga.json` places the PDK's OpenRAM macros, e.g.
+  `{"sky130_sram_1kbyte_1rw1r_32x256_8": {"instances": {"u_ram": {"location": [60, 60]}}}}` (`list_parts` lists them; the
+  instance name is the one in your RTL; the location is optional). They are big (1 KB is 0.19 mm^2). The die is sized
+  around them, and the flow ends at KLayout's GDS and render: Magic cannot read OpenRAM's GDS, so DRC and LVS are not
+  run (`results.signoff.not_run` says so). `check_syntax` and `simulate` include the macros' behavioural models.
+- gf180mcuD: no SRAM macros yet, and no KLayout DRC deck in LibreLane, so DRC is Magic's only. Its 5 V cells are slower
+  (the counter template runs at 50 MHz).
 - Not applicable: VHDL, `out_of_context`, `program_device`, `run_tcl`, `sim_unisim`.
 
 ## Tools

@@ -1,5 +1,5 @@
 """ASIC flow: LibreLane (open-source RTL to GDSII: Yosys, OpenROAD, Magic, KLayout, Netgen) on the
-sky130A PDK; a PDK is a table entry in PDKS.
+the sky130A and gf180mcuD PDKs; a PDK is a table entry in PDKS.
 
 Everything here builds command lines and reads LibreLane's own outputs; tools.py runs them as jobs.
 fpga.json's `part` is the PDK, `clock_mhz` sets LibreLane's CLOCK_PERIOD, an optional .sdc in constraints/
@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +33,20 @@ RUN_TAG = "run"
 # `--to` step per stage: rtl = lint checked, synth = netlist checked, impl = routed and timed (parasitics
 # extracted), bitstream = the whole flow, i.e. signed-off GDSII.
 _TO = {"rtl": "Checker.LintErrors", "synth": "Checker.NetlistAssignStatements", "impl": "OpenROAD.STAPostPNR", "bitstream": None}
-PDKS = {"sky130A": "sky130_fd_sc_hd"}                      # PDK -> its default standard cell library
-PART_HELP = 'asic part is the PDK: "sky130A".'
+
+
+@dataclass(frozen=True)
+class Pdk:
+    scl: str            # the standard cell library LibreLane uses by default
+    corner: str         # the typical corner: power report, default SDF
+    clock_mhz: int      # clock of the counter template
+    macros: bool        # SRAM macros known (SRAM_MACROS)
+    klayout_drc: bool   # LibreLane has a KLayout DRC deck for it
+
+
+PDKS = {"sky130A": Pdk("sky130_fd_sc_hd", "nom_tt_025C_1v80", 100, True, True),
+        "gf180mcuD": Pdk("gf180mcu_fd_sc_mcu7t5v0", "nom_tt_025C_5v00", 50, False, False)}   # 5 V, 5 metal layers
+PART_HELP = 'asic part is the PDK: "sky130A" (SkyWater 130 nm) or "gf180mcuD" (GlobalFoundries 180 nm, as on wafer.space).'
 RESERVED = {"DESIGN_NAME", "VERILOG_FILES", "VERILOG_INCLUDE_DIRS", "VERILOG_DEFINES", "SYNTH_PARAMETERS",
             "PNR_SDC_FILE", "SIGNOFF_SDC_FILE", "CLOCK_PERIOD", "MACROS"}
 # The OpenRAM SRAM macros of the sky130A PDK (libs.ref/sky130_sram_macros): name -> (word bits, words).
@@ -65,11 +78,12 @@ def devices() -> dict[str, Any]:
             macros[name].update(width_um=w, height_um=h, area_mm2=round(w * h / 1e6, 3))
         except ToolError:
             pass
-    return {"toolchain": "asic", "examples": list(PDKS), "help": PART_HELP, "pdks": dict(PDKS), "sram_macros": macros,
+    return {"toolchain": "asic", "examples": list(PDKS), "help": PART_HELP, "pdks": {k: v.scl for k, v in PDKS.items()},
+            "sram_macros": macros,
             "note": "The standard cell library is the PDK's default; clock_mhz sets the clock period; set other LibreLane "
                     'variables in the `asic` object of fpga.json, e.g. {"FP_CORE_UTIL": 30}. On-chip memory is an SRAM '
                     "macro from sram_macros, instantiated in the RTL and declared in the `macros` object of fpga.json "
-                    "(they are large: about 5-7 KB per mm^2)."}
+                    "(they are large: about 5-7 KB per mm^2). Macros exist for sky130A only."}
 
 
 def validate_overrides(asic: Any) -> None:
@@ -217,7 +231,7 @@ def sim_models(p: Project) -> list[Path]:
 # ---------------------------------------------------------------- gate-level simulation
 GATE_LEVELS = ("", "functional", "timing")
 _CORNER = re.compile(r"^(min|nom|max)_(tt|ss|ff)_[0-9n]+C_[0-9]v[0-9]+$")
-DEFAULT_CORNER = "nom_tt_025C_1v80"
+EXAMPLE_CORNER = "nom_tt_025C_1v80"
 
 
 def find_dut(p: Project, sim_top: str, testbench: list[Path]) -> str:
@@ -264,7 +278,7 @@ def simplify_sdf(text: str, macros: dict[str, tuple[str, ...]] | None = None) ->
     return text
 
 
-def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode: str, corner: str = DEFAULT_CORNER,
+def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode: str, corner: str = "",
                    dut_path: str = "") -> list[Step]:
     """iverilog -> vvp on the routed netlist (final/nl) with the PDK's standard cell models and the project's testbench.
     'functional' = zero delay; 'timing' = the netlist's SDF for `corner` annotated onto it (needs -gspecify)."""
@@ -277,10 +291,12 @@ def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode:
     netlist = final / "nl" / f"{top}.nl.v"
     if not netlist.is_file():
         raise ToolError(f"{p.rel(netlist)} does not exist: run build(until='impl') or 'bitstream' first.")
-    root = pdk_path(p.cfg["part"] or "sky130A")
-    models = [root / "libs.ref" / "sky130_fd_sc_hd" / "verilog" / n for n in ("primitives.v", "sky130_fd_sc_hd.v")] if root else []
+    pdk = PDKS[parse_part(p.cfg["part"])]
+    root = pdk_path(p.cfg["part"])
+    models = [root / "libs.ref" / pdk.scl / "verilog" / n for n in ("primitives.v", f"{pdk.scl}.v")] if root else []
     if not models or not all(m.is_file() for m in models):
-        raise ToolError("The sky130 standard cell Verilog models were not found in the PDK.")
+        raise ToolError(f"The {p.cfg['part']} standard cell Verilog models were not found in the PDK.")
+    corner = corner or pdk.corner
     design = set(p.design_files().ordered)
     testbench = [f for f in ss.ordered if f not in design]
     flags = _iverilog_flags(p, ss)
@@ -289,7 +305,7 @@ def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode:
         flags += ["-DFUNCTIONAL", "-DUNIT_DELAY=#0"]
     else:
         if not _CORNER.match(corner):
-            raise ToolError(f"sdf_corner must look like {DEFAULT_CORNER} (min|nom|max _ tt|ss|ff _ ...).")
+            raise ToolError(f"sdf_corner must look like {EXAMPLE_CORNER} (min|nom|max _ tt|ss|ff _ ...).")
         sdf = final / "sdf" / corner / f"{top}__{corner}.sdf"
         if not sdf.is_file():
             have = sorted(d.name for d in (final / "sdf").glob("*")) if (final / "sdf").is_dir() else []
@@ -304,7 +320,11 @@ def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode:
         flags += ["-gspecify", "-ginterconnect"]
         tops += ["-s", "kiln_sdf"]
         testbench.append(ann)
-    files = [*models, netlist, *sim_models(p), *testbench]
+    # The gf180 cell models have no `timescale, so compiled first they would take Icarus's default of 1 s per delay unit and
+    # nothing the SDF says could apply; the sky130 ones declare theirs. A directive carries over to the files after it.
+    scale = sim_dir / "kiln_timescale.v"
+    scale.write_text("`timescale 1ns/1ps\n")
+    files = [scale, *models, netlist, *sim_models(p), *testbench]
     comp = ["iverilog", "-g2012", *tops, *flags, "-o", "sim.vvp", *map(str, files)]
     return wrap([Step("iverilog", comp, sim_dir), Step("vvp", ["vvp", "-n", "sim.vvp"], sim_dir)])
 
@@ -395,7 +415,7 @@ def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
     if ss.by_kind.get("vhdl"):
         raise ToolError("The asic flow takes Verilog / SystemVerilog only.")
     if not c["part"]:
-        raise ToolError('Set "part" in fpga.json first: "sky130A" (see list_parts).')
+        raise ToolError(f'Set "part" in fpga.json first: one of {list(PDKS)} (see list_parts).')
     pdk = parse_part(c["part"])
     if not ss:
         raise ToolError(f"No HDL sources matched {c['sources']}. Write files with write_file or fix 'sources' in fpga.json.")
@@ -449,8 +469,9 @@ _YOSYS = re.compile(r"^(?:(?P<file>[^\s:][^:]*?):(?P<line>\d+): )?(?P<sev>ERROR|
 # LibreLane's own console: "[22:29:12] ERROR    message        checker.py:127" and 20-space continuation lines
 _LL = re.compile(r"^\[\d\d:\d\d:\d\d\] (?P<sev>ERROR|CRITICAL)\s+(?P<msg>.*?)(?:\s+\S+\.py:\d+)?\s*$")
 TIMING_FAIL = re.compile(r"(Setup|Hold) violations found")
-# Icarus on the sky130 cell models with specify blocks: thousands of lines about timing checks it does not implement
-_SIM_NOISE = ("Choosing typ expression", "Timing checks are not supported", "Delayed reference and data")
+# Icarus on the standard cell models with specify blocks: thousands of lines about timing checks it does not implement
+_SIM_NOISE = ("Choosing typ expression", "Timing checks are not supported", "Delayed reference and data",
+              "ifnone with an edge-sensitive path")        # gf180 models: Icarus skips those arcs and goes on
 
 
 def run_logs(p: Project) -> str:
@@ -666,10 +687,16 @@ def results(p: Project) -> dict[str, Any]:
     if power:
         out["power"] = power
     sign = parse_signoff(m, _manufacturability(p))
+    notes = []
+    if not PDKS[parse_part(p.cfg["part"])].klayout_drc:
+        notes.append(f"KLayout DRC has no rule deck for {p.cfg['part']} in LibreLane: DRC is Magic's only.")
     if p.cfg["macros"]:
-        sign["not_run"] = ("DRC (Magic, KLayout) and LVS (Netgen) are not run for designs with macros: Magic cannot read the "
-                           "SRAM macros' GDS. route_drc_errors and the antenna, slew, cap and fanout counts come from OpenROAD; "
-                           "the macros themselves are the PDK's, not checked here.")
+        notes.append("DRC (Magic, KLayout) and LVS (Netgen) are not run for designs with macros: Magic cannot read the "
+                     "SRAM macros' GDS. route_drc_errors and the antenna, slew, cap and fanout counts come from OpenROAD; "
+                     "the macros themselves are the PDK's, not checked here.")
+    if notes:
+        sign["not_run"] = " ".join(notes)
+    if p.cfg["macros"]:
         out["macros"] = {"instances": [{"macro": n, "instance": i, "x_um": x, "y_um": y, "width_um": w, "height_um": h}
                                        for n, i, x, y, w, h in macro_layout(p)[0]],
                          "note": ("The macros have timing libraries for the tt 1.8 V 25 C corner only, used for all 9 corners, "

@@ -2,7 +2,7 @@
 
 INSTRUCTIONS = """\
 Design FPGAs with AMD Vivado, or with open-source yosys + nextpnr flows for Lattice ECP5, Lattice iCE40
-and Gowin, or ASICs (RTL to GDSII, sky130A) with LibreLane. A project is a directory with fpga.json (toolchain, part, top module, ...), src/ (RTL: .v .sv
+and Gowin, or ASICs (RTL to GDSII, sky130A or gf180mcuD) with LibreLane. A project is a directory with fpga.json (toolchain, part, top module, ...), src/ (RTL: .v .sv
 .vhd), tb/ (testbenches), constraints/ (.xdc for Vivado; .lpf ecp5, .pcf ice40, .cst gowin). All paths are
 relative to it. fpga.json "toolchain" is "vivado" (default), "ecp5", "ice40" or "gowin"; the open-source ones
 take Verilog / SystemVerilog only and parts like "25k-CABGA256-6", "up5k-sg48", "GW1N-9C:GW1NR-LV9QN88PC6/I5"
@@ -10,10 +10,12 @@ take Verilog / SystemVerilog only and parts like "25k-CABGA256-6", "up5k-sg48", 
 or create a project for that toolchain; every other tool follows the project's fpga.json. Ask the user which
 board they have if you do not know: the pin constraints depend on it.
 
-With toolchain "asic" the part is the PDK ("sky130A"), clock_mhz sets the clock on port clk, other LibreLane
+With toolchain "asic" the part is the PDK ("sky130A" or "gf180mcuD"), clock_mhz sets the clock on port clk, other LibreLane
 variables go in fpga.json's "asic" object, constraints are an optional .sdc, and build(until="bitstream") is the
 whole signed-off flow: read results.timing (wns_ns setup, whs_ns hold, timing_met), power, area and signoff
-(DRC / LVS / antenna). There is no device to program.
+(DRC / LVS / antenna). There is no device to program. On sky130A, on-chip memory is an SRAM macro: instantiate it
+in the RTL and list it in fpga.json's "macros" (list_parts shows them); big, and the flow then skips DRC / LVS.
+simulate(gate_level="functional" or "timing") re-runs the testbench on the routed netlist of the last build.
 
 Workflow:
 1. environment_info - is the toolchain available?

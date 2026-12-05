@@ -242,6 +242,7 @@ def validate(cfg: dict[str, Any]) -> None:
             parse_part(cfg["part"])
         validate_overrides(cfg["asic"])
         validate_macros(cfg["macros"])
+        need(not cfg["macros"] or cfg["part"] == "sky130A", "macros (SRAM) are known for the sky130A PDK only")
         need(not cfg["sim_unisim"], "sim_unisim links Xilinx models and does not apply to the asic toolchain")
     elif cfg["toolchain"] != "vivado":
         from .oss import parse_part

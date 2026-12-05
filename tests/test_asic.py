@@ -104,7 +104,9 @@ def test_config_and_overrides(env):
     assert tools.set_config("a", {"part": "sky130B"})["ok"] is False and tools.set_config("a", {"part": "xc7a35ticsg324-1L"})["ok"] is False
     assert tools.set_config("a", {"sim_unisim": True})["ok"] is False
     assert tools.program_device("a", confirm=True)["ok"] is False and tools.run_tcl("a", "puts hi")["ok"] is False
-    assert tools.list_parts(toolchain="asic")["examples"] == ["sky130A"]
+    assert tools.list_parts(toolchain="asic")["examples"] == ["sky130A", "gf180mcuD"]
+    assert tools.set_config("a", {"part": "gf180mcuD"})["ok"]
+    assert tools.set_config("a", {"macros": {RAM: {"instances": {"u": {}}}}})["ok"] is False        # SRAM macros: sky130A only
     tools.set_config("a", {"out_of_context": True})
     assert "out_of_context" in tools.build("a", until="synth")["error"]
 
@@ -365,3 +367,36 @@ def test_real_gate_level_simulation_applies_the_sdf_delays(env):
             finished(tools.simulate("g", gate_level="timing", sdf_corner=bad))["error"]
     ss = finished(tools.simulate("g", gate_level="timing", sdf_corner="max_ss_100C_1v60", pass_regex="LATE", fail_regex="EARLY|SDF ERROR"))
     assert ss["ok"], ss["output_tail"]
+
+
+# ------------------------------------------------------------------ gf180mcuD
+def test_gf180_defaults(env):
+    assert tools.project_init("g", part="gf180mcuD", toolchain="asic", template="counter")["ok"]
+    cfg = tools.get_config("g")["config"]
+    assert cfg["part"] == "gf180mcuD" and cfg["clock_mhz"] == 50                                  # 5 V cells are slower
+    assert tools.project_init("s", part="sky130B", toolchain="asic", template="counter")["ok"] is False
+    assert asic.PDKS["gf180mcuD"].corner == "nom_tt_025C_5v00" and asic.PDKS["sky130A"].corner == "nom_tt_025C_1v80"
+    p = config.Project.load("g")
+    assert asic.build_steps(p, p.design_files(), "rtl", [])[0].argv[-1].count("gf180mcuD") == 1
+    assert asic.config_json(p, p.design_files(), [])["CLOCK_PERIOD"] == 20.0
+
+
+@needs_librelane
+def test_real_gf180_flow_and_gate_level(env):
+    assert tools.project_init("g", part="gf180mcuD", toolchain="asic", template="counter")["ok"]
+    assert finished(tools.simulate("g"))["verdict"] == "pass"
+    b = finished(tools.build("g", until="bitstream"))
+    assert b["ok"], b
+    r = b["results"]
+    assert r["timing"]["timing_met"] is True and r["timing"]["clock_period_ns"] == 20.0
+    assert {c["corner"] for c in r["timing"]["corners"]} >= {"nom_tt_025C_5v00", "max_ss_125C_4v50", "min_ff_n40C_5v50"}
+    assert r["power"]["corner"] == "nom_tt_025C_5v00" and 0 < r["power"]["total_w"] < 1e-2
+    assert r["signoff"]["manufacturability"]["drc"] == "Passed" and "KLayout DRC" in r["signoff"]["not_run"]
+    assert r["area"]["sequential_cells"] == 8
+    for level in ("functional", "timing"):
+        g = finished(tools.simulate("g", gate_level=level))
+        assert g["ok"] and g["verdict"] == "pass", (level, g["output_tail"])
+    tools.write_file("g", "tb/tb.v", TIMING_TB)                                                  # delays really applied, as for sky130
+    assert finished(tools.simulate("g", gate_level="functional", pass_regex="EARLY", fail_regex="LATE"))["ok"]
+    t = finished(tools.simulate("g", gate_level="timing", pass_regex="LATE", fail_regex="EARLY|SDF ERROR"))
+    assert t["ok"] and t["verdict"] == "pass", t["output_tail"]

@@ -41,6 +41,6 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.ciel
-          key: ciel-sky130A-${{ env.LIBRELANE_REV }}
+          key: ciel-sky130A-gf180mcuD-${{ env.LIBRELANE_REV }}
       - run: pip install -e '.[dev]'
       - run: LIBRELANE_DIR=~/librelane pytest -q -rs tests/test_asic.py

@@ -173,7 +173,7 @@ def environment_info(toolchain: str = "vivado") -> dict:
 
     `toolchain`: 'vivado' (AMD, default), or an open-source flow: 'ecp5' (Lattice ECP5), 'ice40' (Lattice
     iCE40), 'gowin' (Gowin); these need yosys, nextpnr, a bitstream packer, iverilog, and openFPGALoader to
-    program. 'asic' is LibreLane, RTL to GDSII on the sky130A PDK (found through LIBRELANE_DIR or PATH).
+    program. 'asic' is LibreLane, RTL to GDSII on the sky130A or gf180mcuD PDK (found through LIBRELANE_DIR or PATH).
     Call this first. If tools are missing, tell the user how to install them (the result says how).
     """
     info: dict[str, Any] = {"ok": True, "workspace": str(workspace_root()), "running_jobs": [
@@ -185,13 +185,14 @@ def environment_info(toolchain: str = "vivado") -> dict:
         except ToolError as e:
             return {**info, "toolchain": "asic", "tools_found": False, "problem": str(e)}
         ver = asic.version()
-        pdk_ok = asic.pdk_installed("sky130A")
+        pdks = {k: asic.pdk_installed(k) for k in asic.PDKS}
         info.update(toolchain="asic", tools_found=ver is not None, librelane=ver, environment=next((x for x in prefix if x.endswith("shell.nix")), "PATH"),
-                    pdks={"sky130A": pdk_ok})
+                    pdks=pdks)
         if ver is None:
             info["problem"] = f"`librelane --version` failed in {info['environment']}. {asic.INSTALL_HINT}"
-        elif not pdk_ok:
-            info["note"] = "The sky130A PDK is not installed yet: the first build downloads it (about 2 GB)."
+        elif not all(pdks.values()):
+            info["note"] = (f"The PDK of {[k for k, v in pdks.items() if not v]} is not installed yet: the first build with "
+                            "it downloads it (sky130A about 2 GB, gf180mcuD about 4 GB).")
         return info
     if toolchain != "vivado":
         f = oss.family(toolchain)
@@ -224,7 +225,7 @@ def list_parts(pattern: str = "xc7a35t*", limit: int = 50, toolchain: str = "viv
     The part names returned go into fpga.json's "part" field (e.g. xc7a35ticsg324-1L).
     Starts Vivado, so it takes several seconds. With an open-source toolchain ('ecp5', 'ice40', 'gowin'),
     `pattern` and `limit` are ignored and the part-name format, devices and examples are listed
-    (for 'asic' the part is the PDK: "sky130A").
+    (for 'asic' the part is the PDK: "sky130A" or "gf180mcuD").
     """
     if _toolchain(toolchain) == "asic":
         return {"ok": True, **asic.devices()}
@@ -294,7 +295,7 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
     `toolchain`: 'vivado' (AMD, default), or 'ecp5' / 'ice40' / 'gowin' (open source: yosys + nextpnr;
     parts like "25k-CABGA256-6", "up5k-sg48", "GW1N-9C:GW1NR-LV9QN88PC6/I5"; constraints in .lpf / .pcf /
     .cst). The counter template then leaves its pins to nextpnr and targets 100 MHz. 'asic' (LibreLane, part
-    "sky130A"): the counter template targets 100 MHz and sets FP_CORE_UTIL 30 (the default 50 leaves a design
+    "sky130A" or "gf180mcuD"): the counter template targets 100 MHz (50 on gf180mcuD) and sets FP_CORE_UTIL 30 (the default 50 leaves a design
     this small too little room to place).
     """
     open_source = _toolchain(toolchain) != "vivado"
@@ -317,7 +318,7 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
         if not open_source:
             cfg.update(out_of_context=True)
         elif toolchain == "asic":
-            cfg.update(clock_mhz=100, asic={"FP_CORE_UTIL": 30})
+            cfg.update(clock_mhz=asic.PDKS.get(cfg["part"], asic.PDKS["sky130A"]).clock_mhz, asic={"FP_CORE_UTIL": 30})
         elif not oss.family(toolchain).clock_in_constraints:
             cfg.update(clock_mhz=100)          # no clock constraint in this format: nextpnr gets --freq
     validate({**DEFAULTS, **cfg})
@@ -479,7 +480,7 @@ def check_syntax(project: str = "", include_testbench: bool = False, wait_second
 def simulate(
     project: str = "", top: str = "", run_for: str = "", pass_regex: str = PASS_RE, fail_regex: str = FAIL_RE,
     timeout_seconds: float = 600, wait_seconds: float = DEFAULT_WAIT, gate_level: str = "",
-    sdf_corner: str = asic.DEFAULT_CORNER, dut_path: str = "",
+    sdf_corner: str = "", dut_path: str = "",
 ) -> dict:
     """Compile, elaborate and run a testbench in the Vivado simulator (xsim) in batch mode, or in Icarus
     Verilog (iverilog + vvp) with an open-source toolchain.
@@ -491,8 +492,8 @@ def simulate(
     Set sim_unisim=true in fpga.json when simulating Xilinx primitives.
 
     asic toolchain: `gate_level` simulates the routed netlist of the last build(until='impl' or 'bitstream') with the
-    sky130 cell models and the same testbench: 'functional' (zero delay) or 'timing' (the SDF of `sdf_corner`, default
-    nom_tt_025C_1v80, annotated onto the DUT, found in the testbench as `<top> <instance>(...)` or given as `dut_path`
+    standard cell models and the same testbench: 'functional' (zero delay) or 'timing' (the SDF of `sdf_corner`, default
+    the PDK's nom_tt corner, e.g. nom_tt_025C_1v80 for sky130A, annotated onto the DUT, found in the testbench as `<top> <instance>(...)` or given as `dut_path`
     such as 'tb.dut'; Icarus applies the delays but not the setup / hold checks, so use STA for those).
     """
     p = Project.load(project)
