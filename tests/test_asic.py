@@ -233,8 +233,8 @@ def test_macro_layout_and_config(env, fake_pdk, monkeypatch):
     p = config.Project.load("a")
     assert asic.macro_layout(p)[1] == (100 + 479.78 + 60, 200 + 397.5 + 60 + 250)
     assert asic.config_json(p, p.design_files(), [])["DIE_AREA"] == [0, 0, 1000, 1000]
-    assert asic.build_steps(p, p.design_files(), "bitstream", [])[0].argv[-1].endswith("--to KLayout.Render")   # no Magic / DRC / LVS
-    assert "--to Checker.LintErrors" in asic.build_steps(p, p.design_files(), "rtl", [])[0].argv[-1]
+    assert " ".join(asic.build_steps(p, p.design_files(), "bitstream", [])[0].argv).endswith("--to KLayout.Render")   # no Magic / DRC / LVS
+    assert "--to Checker.LintErrors" in " ".join(asic.build_steps(p, p.design_files(), "rtl", [])[0].argv)
 
 
 def test_model_fix_and_slew_relaxation():
@@ -379,7 +379,7 @@ def test_gf180_defaults(env, monkeypatch):
     assert tools.project_init("s", part="sky130B", toolchain="asic", template="counter")["ok"] is False
     assert asic.PDKS["gf180mcuD"].corner == "nom_tt_025C_5v00" and asic.PDKS["sky130A"].corner == "nom_tt_025C_1v80"
     p = config.Project.load("g")
-    assert asic.build_steps(p, p.design_files(), "rtl", [])[0].argv[-1].count("gf180mcuD") == 1
+    assert " ".join(asic.build_steps(p, p.design_files(), "rtl", [])[0].argv).count("gf180mcuD") == 1
     assert asic.config_json(p, p.design_files(), [])["CLOCK_PERIOD"] == 20.0
 
 
