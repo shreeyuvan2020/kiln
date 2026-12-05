@@ -571,6 +571,10 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
         if is_asic:
             res["stages_completed"] = asic.stages_completed(p)
             res["results"] = asic.results(p)
+            if res["ok"] and until not in res["stages_completed"]:   # exit 0 but the run never reached the stage asked for
+                res["ok"] = False
+                res["error"] = f"LibreLane exited without completing stage {until!r}; see log_tail."
+                res["log_tail"] = parse.tail(text, 40)
             if any("DPL-0036" in e["message"] for e in res["messages"]["errors"]):
                 res["hint"] = ("Detailed placement failed: the die is too small or too dense to place the cells. "
                                'Lower the core utilization: set_config(project, {"asic": {"FP_CORE_UTIL": 30}}).')
