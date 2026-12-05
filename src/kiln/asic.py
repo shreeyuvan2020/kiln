@@ -285,7 +285,7 @@ def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode:
     from .oss import _iverilog_flags
 
     if mode not in GATE_LEVELS[1:]:
-        raise ToolError(f"gate_level must be '' (RTL), 'functional' or 'timing'.")
+        raise ToolError("gate_level must be '' (RTL), 'functional' or 'timing'.")
     top = p.cfg["top"]
     final = run_dir(p) / "final"
     netlist = final / "nl" / f"{top}.nl.v"
