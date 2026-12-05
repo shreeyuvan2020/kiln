@@ -109,15 +109,22 @@ def test_config_and_overrides(env):
     assert "out_of_context" in tools.build("a", until="synth")["error"]
 
 
+def finished(r):
+    """A tool call that outlasts wait_seconds returns status 'running' (a slow CI runner does): poll it to the end."""
+    while r.get("status") == "running":
+        r = tools.job_status(r["job_id"], wait_seconds=60)
+    return r
+
+
 @needs_librelane
 def test_real_flow_counter(env):
     assert tools.environment_info(toolchain="asic")["tools_found"]
     assert tools.project_init("c", toolchain="asic", template="counter")["ok"]
-    assert tools.check_syntax("c")["ok"]
-    sim = tools.simulate("c")
+    assert finished(tools.check_syntax("c"))["ok"]
+    sim = finished(tools.simulate("c"))
     assert sim["ok"] and sim["verdict"] == "pass"
 
-    b = tools.build("c", until="bitstream")
+    b = finished(tools.build("c", until="bitstream"))
     assert b["ok"], b
     assert b["stages_completed"] == ["rtl", "synth", "impl", "bitstream"]
     r = b["results"]
@@ -130,17 +137,17 @@ def test_real_flow_counter(env):
 
     # a clock far beyond the process: the flow finishes, timing is flagged and the build is still ok
     tools.set_config("c", {"clock_mhz": 1000})
-    f = tools.build("c", until="bitstream")
+    f = finished(tools.build("c", until="bitstream"))
     assert f["ok"] and f["results"]["timing"]["timing_met"] is False and f["results"]["timing"]["wns_ns"] < 0 and "NOT met" in f["hint"]
 
     # a die too dense to place: the error says what to change
     tools.set_config("c", {"clock_mhz": 100, "asic": None})
-    d = tools.build("c", until="bitstream")
+    d = finished(tools.build("c", until="bitstream"))
     assert d["ok"] is False and "FP_CORE_UTIL" in d["hint"] and d["stages_completed"] == ["rtl", "synth"] and "timing" not in d["results"]
     tools.set_config("c", {"asic": {"FP_CORE_UTIL": 30}})
 
     # errors come back with file and line
     tools.write_file("c", "src/top.v", "module top(input clk, output q);\n  assign q = ;\nendmodule\n")
-    for res in (tools.check_syntax("c"), tools.build("c", until="rtl")):
+    for res in (finished(tools.check_syntax("c")), finished(tools.build("c", until="rtl"))):
         assert res["ok"] is False
         assert any(e.get("file") == "src/top.v" and e.get("line") == 2 for e in res["messages"]["errors"]), res["messages"]
