@@ -38,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "clock_mhz": 0,          # open-source flows: nextpnr's target frequency (asic: LibreLane's clock period) when the constraints give none
     "sim_unisim": False,     # link Xilinx primitive models + glbl into simulation
     "asic": {},              # asic toolchain: LibreLane configuration variables, e.g. {"FP_CORE_UTIL": 30}
+    "macros": {},            # asic toolchain: SRAM macros, {"sky130_sram_1kbyte_1rw1r_32x256_8": {"instances": {"u_ram": {"location": [x, y]}}}}
 }
 
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -235,11 +236,12 @@ def validate(cfg: dict[str, Any]) -> None:
             tcl_safe(x)
     need(cfg["toolchain"] in TOOLCHAINS, f"toolchain must be one of {list(TOOLCHAINS)}")
     if cfg["toolchain"] == "asic":
-        from .asic import parse_part, validate_overrides
+        from .asic import parse_part, validate_macros, validate_overrides
         need(isinstance(cfg["part"], str), "part must be a string")
         if cfg["part"]:
             parse_part(cfg["part"])
         validate_overrides(cfg["asic"])
+        validate_macros(cfg["macros"])
         need(not cfg["sim_unisim"], "sim_unisim links Xilinx models and does not apply to the asic toolchain")
     elif cfg["toolchain"] != "vivado":
         from .oss import parse_part
@@ -248,6 +250,7 @@ def validate(cfg: dict[str, Any]) -> None:
             parse_part(cfg["toolchain"], cfg["part"])
     else:
         need(isinstance(cfg["part"], str) and (cfg["part"] == "" or PART.match(cfg["part"])), "part must look like xc7a35ticsg324-1L")
+    need(cfg["toolchain"] == "asic" or not cfg["macros"], "macros are for the asic toolchain")
     need(isinstance(cfg["clock_mhz"], (int, float)) and not isinstance(cfg["clock_mhz"], bool) and 0 <= cfg["clock_mhz"] <= 10000, "clock_mhz must be a number 0..10000")
     need(isinstance(cfg["top"], str) and IDENT.match(cfg["top"]), "top must be a module/entity name")
     need(isinstance(cfg["sim_top"], str) and IDENT.match(cfg["sim_top"]), "sim_top must be a module/entity name")

@@ -286,11 +286,11 @@ def _iverilog_flags(p: Project, ss: SourceSet) -> list[str]:
             *[a for k, v in p.cfg["defines"].items() for a in ("-D", f"{k}={v}")]]
 
 
-def compile_steps(p: Project, ss: SourceSet, cwd: Path, exe: Callable[[str], str] = find) -> list[Step]:
+def compile_steps(p: Project, ss: SourceSet, cwd: Path, exe: Callable[[str], str] = find, extra: list[Path] = []) -> list[Step]:
     """Compile-only check with iverilog (also elaborates, so undefined modules and bad ports show up).
     `exe` turns a tool name into what to run (the asic toolchain runs it inside LibreLane's environment)."""
     _no_vhdl(ss, p.cfg["toolchain"])
-    return [Step("iverilog", [exe("iverilog"), "-g2012", "-t", "null", *_iverilog_flags(p, ss), *map(str, ss.ordered)], cwd)]
+    return [Step("iverilog", [exe("iverilog"), "-g2012", "-t", "null", *_iverilog_flags(p, ss), *map(str, [*ss.ordered, *extra])], cwd)]
 
 
 def cells_sim(f: Family) -> Path:
@@ -302,11 +302,11 @@ def cells_sim(f: Family) -> Path:
     raise ToolError(f"sim_unisim: yosys's {f.name}/cells_sim.v was not found next to {yosys}.")
 
 
-def sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, exe: Callable[[str], str] = find) -> list[Step]:
+def sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, exe: Callable[[str], str] = find, extra: list[Path] = []) -> list[Step]:
     """iverilog -> vvp. The testbench ends the run itself ($finish)."""
     c = p.cfg
     _no_vhdl(ss, c["toolchain"])
-    files = list(map(str, ss.ordered))
+    files = list(map(str, [*ss.ordered, *extra]))
     if c["sim_unisim"]:
         files.append(str(cells_sim(fam(p))))
     params = [f"-P{sim_top}.{k}={v}" for k, v in c["generics"].items()]

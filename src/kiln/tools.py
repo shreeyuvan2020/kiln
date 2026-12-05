@@ -369,7 +369,7 @@ def set_config(project: str, updates: dict[str, Any]) -> dict:
 
     Keys: name, toolchain (vivado | ecp5 | ice40 | gowin | asic), part, clock_mhz (open-source flows), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
     generics, defines, out_of_context, directives {synth,opt,place,phys_opt,route}, phys_opt,
-    flatten_hierarchy, jobs, sim_unisim, asic (LibreLane variables, e.g. {"FP_CORE_UTIL": 30}).
+    flatten_hierarchy, jobs, sim_unisim, asic (LibreLane variables, e.g. {"FP_CORE_UTIL": 30}), macros (asic: SRAM macros, see list_parts).
     """
     root = resolve_project_dir(project)
     Project.load(project)  # also checks the existing file is sane
@@ -461,7 +461,7 @@ def check_syntax(project: str = "", include_testbench: bool = False, wait_second
     shutil.rmtree(lint, ignore_errors=True)
     lint.mkdir(parents=True)
     if p.cfg["toolchain"] == "asic":
-        steps = asic.wrap(oss.compile_steps(p, ss, lint, asic.exe))
+        steps = asic.wrap(oss.compile_steps(p, ss, lint, asic.exe, asic.sim_models(p)))
     elif p.cfg["toolchain"] != "vivado":
         steps = oss.compile_steps(p, ss, lint)
     else:
@@ -478,7 +478,8 @@ def check_syntax(project: str = "", include_testbench: bool = False, wait_second
 @tool
 def simulate(
     project: str = "", top: str = "", run_for: str = "", pass_regex: str = PASS_RE, fail_regex: str = FAIL_RE,
-    timeout_seconds: float = 600, wait_seconds: float = DEFAULT_WAIT,
+    timeout_seconds: float = 600, wait_seconds: float = DEFAULT_WAIT, gate_level: str = "",
+    sdf_corner: str = asic.DEFAULT_CORNER, dut_path: str = "",
 ) -> dict:
     """Compile, elaborate and run a testbench in the Vivado simulator (xsim) in batch mode, or in Icarus
     Verilog (iverilog + vvp) with an open-source toolchain.
@@ -488,6 +489,11 @@ def simulate(
     violations) when it does not, and should call $finish. `verdict` is pass | fail | no_verdict.
     `run_for` like '10 us' limits simulated time (default: run until the testbench finishes).
     Set sim_unisim=true in fpga.json when simulating Xilinx primitives.
+
+    asic toolchain: `gate_level` simulates the routed netlist of the last build(until='impl' or 'bitstream') with the
+    sky130 cell models and the same testbench: 'functional' (zero delay) or 'timing' (the SDF of `sdf_corner`, default
+    nom_tt_025C_1v80, annotated onto the DUT, found in the testbench as `<top> <instance>(...)` or given as `dut_path`
+    such as 'tb.dut'; Icarus applies the delays but not the setup / hold checks, so use STA for those).
     """
     p = Project.load(project)
     top = top or p.cfg["sim_top"]
@@ -507,11 +513,15 @@ def simulate(
     shutil.rmtree(sim_dir, ignore_errors=True)
     sim_dir.mkdir(parents=True)
     ecp = p.cfg["toolchain"] != "vivado"
+    if gate_level and p.cfg["toolchain"] != "asic":
+        raise ToolError("gate_level is for the asic toolchain.")
     if ecp:
         if run_for:
             raise ToolError(f"run_for is not supported with toolchain {p.cfg['toolchain']}: end the run in the testbench with $finish.")
-        if p.cfg["toolchain"] == "asic":      # RTL simulation, with the iverilog of LibreLane's environment
-            steps = asic.wrap(oss.sim_steps(p, ss, top, sim_dir, asic.exe))
+        if gate_level:
+            steps = asic.gate_sim_steps(p, ss, top, sim_dir, gate_level, sdf_corner, dut_path)
+        elif p.cfg["toolchain"] == "asic":      # RTL simulation, with the iverilog of LibreLane's environment
+            steps = asic.wrap(oss.sim_steps(p, ss, top, sim_dir, asic.exe, asic.sim_models(p)))
         else:
             steps = oss.sim_steps(p, ss, top, sim_dir)
     else:
@@ -540,7 +550,8 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
 
     Vivado, or yosys + nextpnr + the packer with an open-source toolchain. With 'asic' (LibreLane): 'rtl' =
     lint, 'synth' = Yosys, 'impl' = place, route and timing analysis on all corners, 'bitstream' = the whole flow
-    (DRC, LVS, antenna: signed-off GDSII in build/librelane/runs/run/final/, with a layout image in render/);
+    (DRC, LVS, antenna: signed-off GDSII in build/librelane/runs/run/final/, with a layout image in render/; with SRAM
+    `macros` the flow ends at KLayout's GDS and render, and DRC / LVS are not run);
     its results are area, timing (wns_ns setup, whs_ns hold, per corner), power and signoff. Returns errors/warnings with
     file:line, resource utilisation, timing (wns, timing_met) and, for Vivado, power. Implementation
     can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...).
@@ -576,8 +587,9 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
                 res["error"] = f"LibreLane exited without completing stage {until!r}; see log_tail."
                 res["log_tail"] = parse.tail(text, 40)
             if any("DPL-0036" in e["message"] for e in res["messages"]["errors"]):
-                res["hint"] = ("Detailed placement failed: the die is too small or too dense to place the cells. "
-                               'Lower the core utilization: set_config(project, {"asic": {"FP_CORE_UTIL": 30}}).')
+                res["hint"] = ("Detailed placement failed: the die is too small or too dense to place the cells. " + (
+                    'The die is sized from the macros: set DIE_AREA in `asic`, e.g. {"DIE_AREA": [0, 0, 1000, 900]}.' if p.cfg["macros"]
+                    else 'Lower the core utilization: set_config(project, {"asic": {"FP_CORE_UTIL": 30}}).'))
         elif ecp:
             res["stages_completed"] = oss.stages_completed(text, job.status == "succeeded", until)
             res["results"] = oss.results(p)

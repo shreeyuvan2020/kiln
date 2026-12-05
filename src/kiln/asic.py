@@ -35,7 +35,14 @@ _TO = {"rtl": "Checker.LintErrors", "synth": "Checker.NetlistAssignStatements", 
 PDKS = {"sky130A": "sky130_fd_sc_hd"}                      # PDK -> its default standard cell library
 PART_HELP = 'asic part is the PDK: "sky130A".'
 RESERVED = {"DESIGN_NAME", "VERILOG_FILES", "VERILOG_INCLUDE_DIRS", "VERILOG_DEFINES", "SYNTH_PARAMETERS",
-            "PNR_SDC_FILE", "SIGNOFF_SDC_FILE", "CLOCK_PERIOD"}
+            "PNR_SDC_FILE", "SIGNOFF_SDC_FILE", "CLOCK_PERIOD", "MACROS"}
+# The OpenRAM SRAM macros of the sky130A PDK (libs.ref/sky130_sram_macros): name -> (word bits, words).
+SRAM_MACROS = {"sky130_sram_1kbyte_1rw1r_32x256_8": (32, 256), "sky130_sram_1kbyte_1rw1r_8x1024_8": (8, 1024),
+               "sky130_sram_2kbyte_1rw1r_32x512_8": (32, 512)}
+MACRO_MARGIN_UM = 60          # default gap around macros (room for the power ring and pins)
+MACRO_LOGIC_BAND_UM = 250     # default die height left above the macros for the design's own logic
+ORIENTATIONS = ("N", "S", "FN", "FS")      # no 90-degree turns: the macros' LEF sizes are used as they are
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _STR = re.compile(r"^[A-Za-z0-9_.\-]+$")
 INSTALL_HINT = ("Install LibreLane with Nix (https://librelane.readthedocs.io/en/stable/installation/nix_installation/), "
@@ -50,9 +57,19 @@ def parse_part(part: str) -> str:
 
 
 def devices() -> dict[str, Any]:
-    return {"toolchain": "asic", "examples": list(PDKS), "help": PART_HELP, "pdks": dict(PDKS),
+    macros = {}
+    for name, (bits, words) in SRAM_MACROS.items():
+        macros[name] = {"bits": bits, "words": words, "bytes": bits * words // 8}
+        try:
+            w, h = macro_size(name)
+            macros[name].update(width_um=w, height_um=h, area_mm2=round(w * h / 1e6, 3))
+        except ToolError:
+            pass
+    return {"toolchain": "asic", "examples": list(PDKS), "help": PART_HELP, "pdks": dict(PDKS), "sram_macros": macros,
             "note": "The standard cell library is the PDK's default; clock_mhz sets the clock period; set other LibreLane "
-                    'variables in the `asic` object of fpga.json, e.g. {"FP_CORE_UTIL": 30}.'}
+                    'variables in the `asic` object of fpga.json, e.g. {"FP_CORE_UTIL": 30}. On-chip memory is an SRAM '
+                    "macro from sram_macros, instantiated in the RTL and declared in the `macros` object of fpga.json "
+                    "(they are large: about 5-7 KB per mm^2)."}
 
 
 def validate_overrides(asic: Any) -> None:
@@ -76,6 +93,31 @@ def validate_overrides(asic: Any) -> None:
         if not (ok(v) or isinstance(v, list) and all(ok(x) for x in v)):
             raise ToolError(f"fpga.json: asic value for {k} must be a number, true/false, null, a plain word "
                             "(letters, digits, _ . -) or a list of those.")
+
+
+def validate_macros(macros: Any) -> None:
+    """The `macros` object: {macro name: {"instances": {instance: {"location": [x, y], "orientation": "N"}}}}."""
+    def bad(msg: str) -> None:
+        raise ToolError(f"fpga.json: macros: {msg}")
+
+    if not isinstance(macros, dict):
+        bad('must be an object like {"sky130_sram_1kbyte_1rw1r_32x256_8": {"instances": {"u_ram": {"location": [100, 100]}}}}')
+    for name, m in macros.items():
+        if name not in SRAM_MACROS:
+            bad(f"unknown macro {name!r}; known: {sorted(SRAM_MACROS)}")
+        if not isinstance(m, dict) or set(m) != {"instances"} or not isinstance(m["instances"], dict) or not m["instances"]:
+            bad(f'{name} must be {{"instances": {{<instance name>: {{...}}}}}} with at least one instance')
+        for inst, i in m["instances"].items():
+            if not _IDENT.match(inst):
+                bad(f"instance name {inst!r} must be the instance's name in the RTL (letters, digits, _ and . for hierarchy)")
+            if not isinstance(i, dict) or not set(i) <= {"location", "orientation"}:
+                bad(f'{inst} takes only "location" ([x, y] in um) and "orientation" ({", ".join(ORIENTATIONS)})')
+            loc = i.get("location")
+            if loc is not None and not (isinstance(loc, list) and len(loc) == 2 and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 20000 for v in loc)):
+                bad(f"{inst}: location must be [x, y] in um, 0..20000")
+            if i.get("orientation", "N") not in ORIENTATIONS:
+                bad(f"{inst}: orientation must be one of {list(ORIENTATIONS)}")
 
 
 # ---------------------------------------------------------------- the LibreLane environment
@@ -121,9 +163,150 @@ def version() -> str | None:
     return next((l.strip() for l in r.stdout.splitlines() if l.startswith("LibreLane")), None)
 
 
-def pdk_installed(pdk: str) -> bool:
+def pdk_path(pdk: str) -> Path | None:
+    """The installed PDK's directory (<root>/.../<pdk>), from PDK_ROOT or ~/.ciel."""
     root = Path(os.environ.get("PDK_ROOT") or "~/.ciel").expanduser()
-    return any(root.glob(f"**/{pdk}/libs.tech")) if root.is_dir() else False
+    return next(iter(sorted(t.parent for t in root.glob(f"**/{pdk}/libs.tech"))), None) if root.is_dir() else None
+
+
+def pdk_installed(pdk: str) -> bool:
+    return pdk_path(pdk) is not None
+
+
+def macro_dir(pdk: str = "sky130A") -> Path:
+    root = pdk_path(pdk)
+    if not root or not (root / "libs.ref" / "sky130_sram_macros").is_dir():
+        raise ToolError(f"The {pdk} PDK with its SRAM macros is not installed: the first LibreLane build downloads it "
+                        "(to ~/.ciel, or PDK_ROOT).")
+    return root / "libs.ref" / "sky130_sram_macros"
+
+
+def macro_size(name: str, pdk: str = "sky130A") -> tuple[float, float]:
+    """Width and height in um, from the macro's LEF."""
+    m = re.search(r"^\s*SIZE\s+([\d.]+)\s+BY\s+([\d.]+)", (macro_dir(pdk) / "lef" / f"{name}.lef").read_text(), re.M)
+    if not m:
+        raise ToolError(f"No SIZE in the LEF of macro {name}.")
+    return float(m[1]), float(m[2])
+
+
+_MEM_DECL = re.compile(r"^reg \[DATA_WIDTH-1:0\]\s+mem \[0:RAM_DEPTH-1\];\n", re.M)
+
+
+def fix_model_order(text: str) -> str:
+    """OpenRAM's model reads `mem` in $display before declaring it, which Icarus Verilog rejects: declare it first."""
+    m = _MEM_DECL.search(text)
+    first = text.find("  // All inputs are registers")
+    if not m or first < 0 or m.start() < first:
+        return text
+    return text[:first] + m[0] + text[first:m.start()] + text[m.end():]
+
+
+def sim_models(p: Project) -> list[Path]:
+    """The behavioural Verilog models of the project's macros (in build/macro_models), for check_syntax and simulate."""
+    if not p.cfg["macros"]:
+        return []
+    out = []
+    for n in p.cfg["macros"]:
+        f = p.build / "macro_models" / f"{n}.v"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(fix_model_order((macro_dir(p.cfg["part"] or "sky130A") / "verilog" / f"{n}.v").read_text()))
+        out.append(f)
+    return out
+
+
+# ---------------------------------------------------------------- gate-level simulation
+GATE_LEVELS = ("", "functional", "timing")
+_CORNER = re.compile(r"^(min|nom|max)_(tt|ss|ff)_[0-9n]+C_[0-9]v[0-9]+$")
+DEFAULT_CORNER = "nom_tt_025C_1v80"
+
+
+def find_dut(p: Project, sim_top: str, testbench: list[Path]) -> str:
+    """Hierarchical path of the design's instance in the testbench: <sim_top>.<instance>, from `top inst (...)`."""
+    top = p.cfg["top"]
+    for f in testbench:
+        text = re.sub(r"//.*", "", f.read_text(errors="replace"))
+        m = re.search(rf"^\s*{re.escape(top)}\s*(?:#\s*\([^;]*?\)\s*)?(\w+)\s*\(", text, re.M | re.S)
+        if m:
+            return f"{sim_top}.{m[1]}"
+    raise ToolError(f"No instance of module {top} found in the testbench files; pass dut_path (e.g. 'tb.dut') for a "
+                    "timing simulation.")
+
+
+def _drop_groups(text: str, start: str) -> str:
+    """`text` without every balanced (...) group that starts with the regex `start`."""
+    out, i = [], 0
+    for m in re.finditer(start, text):
+        if m.start() < i:
+            continue
+        depth, j = 0, m.start()
+        while j < len(text):
+            depth += (text[j] == "(") - (text[j] == ")")
+            j += 1
+            if depth == 0:
+                break
+        out.append(text[i:m.start()])
+        i = j
+    out.append(text[i:])
+    return "".join(out)
+
+
+def simplify_sdf(text: str, macros: dict[str, tuple[str, ...]] | None = None) -> str:
+    """OpenSTA's SDF without what Icarus's $sdf_annotate rejects: the "(VOLTAGE 1.800::1.800)" style header lines (metadata),
+    the TIMINGCHECK sections (setup / hold checks, which Icarus does not implement: STA covers them) and, for macros
+    ({macro: instances}), their cell delays and the net delays to their pins (the behavioural models have vector ports it
+    cannot match, and their own delay parameter)."""
+    text = re.sub(r"^\s*\((?:VOLTAGE|PROCESS|TEMPERATURE)\b.*\n", "", text, flags=re.M)
+    text = _drop_groups(text, r"\(TIMINGCHECK\b")
+    for name, instances in (macros or {}).items():
+        text = _drop_groups(text, rf'\(CELL\s*\(CELLTYPE "{re.escape(name)}"\)')
+        inst = "|".join(re.escape(i) for i in instances)
+        text = re.sub(rf"^\s*\(INTERCONNECT\s+(?:(?:{inst})\.\S+\s+\S+|\S+\s+(?:{inst})\.\S+)\s.*\n", "", text, flags=re.M)
+    return text
+
+
+def gate_sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, mode: str, corner: str = DEFAULT_CORNER,
+                   dut_path: str = "") -> list[Step]:
+    """iverilog -> vvp on the routed netlist (final/nl) with the PDK's standard cell models and the project's testbench.
+    'functional' = zero delay; 'timing' = the netlist's SDF for `corner` annotated onto it (needs -gspecify)."""
+    from .oss import _iverilog_flags
+
+    if mode not in GATE_LEVELS[1:]:
+        raise ToolError(f"gate_level must be '' (RTL), 'functional' or 'timing'.")
+    top = p.cfg["top"]
+    final = run_dir(p) / "final"
+    netlist = final / "nl" / f"{top}.nl.v"
+    if not netlist.is_file():
+        raise ToolError(f"{p.rel(netlist)} does not exist: run build(until='impl') or 'bitstream' first.")
+    root = pdk_path(p.cfg["part"] or "sky130A")
+    models = [root / "libs.ref" / "sky130_fd_sc_hd" / "verilog" / n for n in ("primitives.v", "sky130_fd_sc_hd.v")] if root else []
+    if not models or not all(m.is_file() for m in models):
+        raise ToolError("The sky130 standard cell Verilog models were not found in the PDK.")
+    design = set(p.design_files().ordered)
+    testbench = [f for f in ss.ordered if f not in design]
+    flags = _iverilog_flags(p, ss)
+    tops = ["-s", sim_top]
+    if mode == "functional":
+        flags += ["-DFUNCTIONAL", "-DUNIT_DELAY=#0"]
+    else:
+        if not _CORNER.match(corner):
+            raise ToolError(f"sdf_corner must look like {DEFAULT_CORNER} (min|nom|max _ tt|ss|ff _ ...).")
+        sdf = final / "sdf" / corner / f"{top}__{corner}.sdf"
+        if not sdf.is_file():
+            have = sorted(d.name for d in (final / "sdf").glob("*")) if (final / "sdf").is_dir() else []
+            raise ToolError(f"No SDF for corner {corner} ({p.rel(sdf)}); available: {have}. Run build(until='impl') first.")
+        dut = dut_path or find_dut(p, sim_top, testbench)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$.]*", dut):
+            raise ToolError("dut_path must be a hierarchical name like tb.dut")
+        local = sim_dir / sdf.name
+        local.write_text(simplify_sdf(sdf.read_text(), {n: tuple(m["instances"]) for n, m in p.cfg["macros"].items()}))
+        ann = sim_dir / "kiln_sdf.v"
+        ann.write_text(f'module kiln_sdf;\n  initial $sdf_annotate("{local}", {dut});\nendmodule\n')
+        flags += ["-gspecify", "-ginterconnect"]
+        tops += ["-s", "kiln_sdf"]
+        testbench.append(ann)
+    files = [*models, netlist, *sim_models(p), *testbench]
+    comp = ["iverilog", "-g2012", *tops, *flags, "-o", "sim.vvp", *map(str, files)]
+    return wrap([Step("iverilog", comp, sim_dir), Step("vvp", ["vvp", "-n", "sim.vvp"], sim_dir)])
 
 
 # ---------------------------------------------------------------- build
@@ -131,7 +314,55 @@ def run_dir(p: Project) -> Path:
     return p.build / "librelane" / "runs" / RUN_TAG
 
 
-def config_json(p: Project, ss: SourceSet, constraint_files: list[Path]) -> dict[str, Any]:
+# OpenRAM characterised the address and write-mask pins of its sky130 SRAMs for input slews up to 0.04 ns, and sets that
+# as their max_transition; the flow cannot drive pins that fast (RSZ-0090). The timing tables are flat beyond it.
+_SLEW = re.compile(r"(max_transition\s*:\s*)0\.04(\s*;)")
+RELAXED_MAX_TRANSITION = 0.5
+
+
+def relax_macro_lib(text: str) -> str:
+    return _SLEW.sub(rf"\g<1>{RELAXED_MAX_TRANSITION}\g<2>", text)
+
+
+def macro_layout(p: Project) -> tuple[list[tuple[str, str, float, float, float, float]], tuple[float, float]]:
+    """(macro, instance, x, y, w, h) for every instance, and the default die size. An instance without a location goes in a
+    row along the bottom edge; the die leaves MACRO_LOGIC_BAND_UM above the macros for the design's logic."""
+    pdk = p.cfg["part"]
+    rects: list[tuple[str, str, float, float, float, float]] = []
+    x = float(MACRO_MARGIN_UM)
+    for name, m in p.cfg["macros"].items():
+        w, h = macro_size(name, pdk)
+        for inst, i in m["instances"].items():
+            if "location" in i:
+                lx, ly = (float(v) for v in i["location"])
+            else:
+                lx, ly, x = x, float(MACRO_MARGIN_UM), x + w + MACRO_MARGIN_UM
+            rects.append((name, inst, lx, ly, w, h))
+    die_w = max(r[2] + r[4] for r in rects) + MACRO_MARGIN_UM
+    die_h = max(r[3] + r[5] for r in rects) + MACRO_MARGIN_UM + MACRO_LOGIC_BAND_UM
+    return rects, (round(max(die_w, 400.0), 2), round(die_h, 2))
+
+
+def macro_config(p: Project, work: Path) -> dict[str, Any]:
+    """LibreLane's MACROS, DIE_AREA and power connections for the project's macros; the libs are patched copies in `work`."""
+    pdk = p.cfg["part"]
+    d = macro_dir(pdk)
+    rects, (die_w, die_h) = macro_layout(p)
+    macros: dict[str, Any] = {}
+    for name, m in p.cfg["macros"].items():
+        lib = work / "macros" / f"{name}.lib"
+        lib.parent.mkdir(parents=True, exist_ok=True)
+        lib.write_text(relax_macro_lib((d / "lib" / f"{name}_TT_1p8V_25C.lib").read_text()))
+        insts = {r[1]: {"location": [r[2], r[3]], "orientation": m["instances"][r[1]].get("orientation", "N")}
+                 for r in rects if r[0] == name}
+        macros[name] = {"instances": insts, "gds": [str(d / "gds" / f"{name}.gds")], "lef": [str(d / "lef" / f"{name}.lef")],
+                        "vh": [str(d / "verilog" / f"{name}.v")], "spice": [str(d / "spice" / f"{name}.spice")],
+                        "lib": {"*": [str(lib)]}}      # only a TT 1.8 V 25 C library exists: all corners use it
+    return {"MACROS": macros, "FP_SIZING": "absolute", "DIE_AREA": [0, 0, die_w, die_h],
+            "PDN_MACRO_CONNECTIONS": [f"{r[1]} VPWR VGND vccd1 vssd1" for r in rects]}
+
+
+def config_json(p: Project, ss: SourceSet, constraint_files: list[Path], work: Path | None = None) -> dict[str, Any]:
     c = p.cfg
     cfg: dict[str, Any] = {"DESIGN_NAME": c["top"], "VERILOG_FILES": [str(f) for f in ss.ordered]}
     if ss.include_dirs:
@@ -145,6 +376,12 @@ def config_json(p: Project, ss: SourceSet, constraint_files: list[Path]) -> dict
     if constraint_files:
         cfg["PNR_SDC_FILE"] = cfg["SIGNOFF_SDC_FILE"] = str(constraint_files[0])
     cfg["CLOCK_PORT"] = "clk"      # LibreLane's default port name is not clk; override in `asic` if the clock is named otherwise
+    if c["macros"]:
+        cfg.update(macro_config(p, work or p.build / "librelane"))
+        # Magic cannot read the OpenRAM GDS (foreign layers: its GDS has 13 top cells, and its DRC reports millions of
+        # errors inside the SRAM), so the flow ends at KLayout's stream-out and render instead of Magic / KLayout DRC and LVS.
+        cfg.update(RUN_MAGIC_STREAMOUT=False, RUN_MAGIC_WRITE_LEF=False, RUN_MAGIC_DRC=False, RUN_KLAYOUT_DRC=False,
+                   RUN_KLAYOUT_XOR=False, RUN_LVS=False)
     return {**cfg, **c["asic"]}
 
 
@@ -172,11 +409,12 @@ def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     config = work / "config.json"
-    config.write_text(json.dumps(config_json(p, ss, constraint_files), indent=2) + "\n")
+    config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--overwrite", "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(c["jobs"])]
-    if _TO[until]:
-        argv += ["--to", _TO[until]]
+    to = "KLayout.Render" if until == "bitstream" and c["macros"] else _TO[until]
+    if to:
+        argv += ["--to", to]
     return [Step("librelane", in_env(argv), work)]
 
 
@@ -187,8 +425,9 @@ def stages_completed(p: Project) -> list[str]:
     def done(pattern: str) -> bool:
         return any((d / "state_out.json").is_file() for d in rd.glob(pattern))
 
+    last = "*-klayout-render" if p.cfg["macros"] else "*-misc-reportmanufacturability"
     marks = [("rtl", "*-checker-linterrors"), ("synth", "*-checker-netlistassignstatements"),
-             ("impl", "*-openroad-stapostpnr"), ("bitstream", "*-misc-reportmanufacturability")]
+             ("impl", "*-openroad-stapostpnr"), ("bitstream", last)]
     out = []
     for stage, pattern in marks:
         if not done(pattern):
@@ -199,7 +438,7 @@ def stages_completed(p: Project) -> list[str]:
 
 def artifacts(p: Project) -> list[str]:
     final = run_dir(p) / "final"
-    pats = ("gds/*.gds", "lef/*.lef", "def/*.def", "pnl/*.v", "nl/*.v", "sdc/*.sdc", "spice/*.spice", "render/*.png", "metrics.json")
+    pats = ("gds/*.gds", "klayout_gds/*.gds", "lef/*.lef", "def/*.def", "pnl/*.v", "nl/*.v", "sdc/*.sdc", "spice/*.spice", "render/*.png", "metrics.json")
     return sorted(p.rel(f) for pat in pats for f in final.glob(pat))
 
 
@@ -210,6 +449,8 @@ _YOSYS = re.compile(r"^(?:(?P<file>[^\s:][^:]*?):(?P<line>\d+): )?(?P<sev>ERROR|
 # LibreLane's own console: "[22:29:12] ERROR    message        checker.py:127" and 20-space continuation lines
 _LL = re.compile(r"^\[\d\d:\d\d:\d\d\] (?P<sev>ERROR|CRITICAL)\s+(?P<msg>.*?)(?:\s+\S+\.py:\d+)?\s*$")
 TIMING_FAIL = re.compile(r"(Setup|Hold) violations found")
+# Icarus on the sky130 cell models with specify blocks: thousands of lines about timing checks it does not implement
+_SIM_NOISE = ("Choosing typ expression", "Timing checks are not supported", "Delayed reference and data")
 
 
 def run_logs(p: Project) -> str:
@@ -265,6 +506,8 @@ def parse_messages(text: str, root: Path | None = None, max_each: int = 30) -> d
             bucket.append(entry)
 
     for line in text.splitlines():
+        if any(n in line for n in _SIM_NOISE):
+            continue
         m = _VERILATOR.match(line)
         if m:
             add(m["sev"] == "Error", m["msg"].strip(), m["file"], int(m["line"]), m["id"])
@@ -309,7 +552,8 @@ def _pick(m: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
 
 def parse_area(m: dict[str, Any]) -> dict[str, Any]:
     out = _pick(m, {"die_area_um2": "design__die__area", "core_area_um2": "design__core__area", "io_pins": "design__io",
-                    "sequential_cells": "design__instance__count__class:sequential_cell"})
+                    "sequential_cells": "design__instance__count__class:sequential_cell",
+                    "macros": "design__instance__count__macros", "macro_area_um2": "design__instance__area__macros"})
     out["cells"] = m.get("design__instance__count__stdcell", m.get("design__instance__count"))
     out["cell_area_um2"] = _num(m.get("design__instance__area__stdcell", m.get("design__instance__area")))
     if "design__instance__utilization" in m:
@@ -422,6 +666,14 @@ def results(p: Project) -> dict[str, Any]:
     if power:
         out["power"] = power
     sign = parse_signoff(m, _manufacturability(p))
+    if p.cfg["macros"]:
+        sign["not_run"] = ("DRC (Magic, KLayout) and LVS (Netgen) are not run for designs with macros: Magic cannot read the "
+                           "SRAM macros' GDS. route_drc_errors and the antenna, slew, cap and fanout counts come from OpenROAD; "
+                           "the macros themselves are the PDK's, not checked here.")
+        out["macros"] = {"instances": [{"macro": n, "instance": i, "x_um": x, "y_um": y, "width_um": w, "height_um": h}
+                                       for n, i, x, y, w, h in macro_layout(p)[0]],
+                         "note": ("The macros have timing libraries for the tt 1.8 V 25 C corner only, used for all 9 corners, "
+                                  "and their pin max_transition (0.04 ns) is relaxed to 0.5 ns so the resizer can run.")}
     if sign:
         out["signoff"] = sign
     return out
@@ -484,6 +736,8 @@ def report(p: Project, kind: str, stage: str, delay_type: str, max_chars: int) -
         if not parsed:
             raise ToolError("Power is reported after build(until='impl') or 'bitstream'.")
     elif kind in ("drc", "lvs", "antenna"):
+        if p.cfg["macros"] and kind != "antenna":
+            raise ToolError(f"{kind} is not run for designs with macros (Magic cannot read the SRAM macros' GDS).")
         parsed = parse_signoff(m, _manufacturability(p))
         names = {"drc": "*-magic-drc/reports/drc.magic.rpt", "lvs": "*-netgen-lvs/reports/lvs.netgen.rpt",
                  "antenna": "*-openroad-checkantennas-1/reports/antenna_summary.rpt"}
