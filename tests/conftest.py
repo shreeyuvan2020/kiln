@@ -9,15 +9,15 @@ FAKE = Path(__file__).parent / "fake_vivado"
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("VIVADO_BIN", str(FAKE / "vivado"))
-    monkeypatch.setenv("VIVIENDO_WORKSPACE", str(tmp_path))
-    for k in ("FAKE_SLEEP", "FAKE_TIMING_FAIL", "VIVIENDO_DISABLE_RUN_TCL"):
+    monkeypatch.setenv("KILN_WORKSPACE", str(tmp_path))
+    for k in ("FAKE_SLEEP", "FAKE_TIMING_FAIL", "KILN_DISABLE_RUN_TCL"):
         monkeypatch.delenv(k, raising=False)
     return tmp_path
 
 
 @pytest.fixture
 def counter(env):
-    from viviendo import tools
+    from kiln import tools
 
     assert tools.project_init("c", template="counter")["ok"]
     return "c"

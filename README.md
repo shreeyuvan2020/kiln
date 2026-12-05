@@ -1,4 +1,4 @@
-# viviendo
+# kiln
 
 A wrapper around FPGA toolchains that lets an LLM agent design FPGAs: **AMD Vivado** (any AMD/Xilinx
 device), and the open-source **yosys + nextpnr** flows for **Lattice ECP5** (Icepi Zero, ULX3S, OrangeCrab, ...),
@@ -13,11 +13,15 @@ power and artifacts.
 
 ## Install
 
+The project was called viviendo before; its `VIVIENDO_WORKSPACE` and `VIVIENDO_DISABLE_RUN_TCL` environment variables still work
+as fallbacks for `KILN_WORKSPACE` and `KILN_DISABLE_RUN_TCL`. The distribution is named `kiln-eda` (`kiln` is taken on PyPI);
+the command and the Python package are `kiln`.
+
     uv venv && uv pip install -e .             # the Vivado wrapper only; needs Python >= 3.10
     uv pip install -e '.[models]'              # optional: also the GGUF / test-vector tools
 
-Without the `models` extra, or with `viviendo serve --vivado-only`, only the 17 FPGA-flow tools (no GGUF / test-vector tools) are
-exposed (also for `viviendo tools` and `viviendo call`).
+Without the `models` extra, or with `kiln serve --vivado-only`, only the 17 FPGA-flow tools (no GGUF / test-vector tools) are
+exposed (also for `kiln tools` and `kiln call`).
 
 For the Vivado toolchain, Vivado must be installed separately (free WebPACK/Standard edition works for small
 devices). It is found via `VIVADO_BIN` (executable or `bin` dir), then `PATH`, then
@@ -32,7 +36,7 @@ Debian 13), run the server with `LIBRARY_PATH=/usr/lib/x86_64-linux-gnu`.
 
 Set `"toolchain"` in `fpga.json` (or `project_init(..., toolchain="ice40")`); every tool then does the right
 thing for it. Not supported: Intel/Altera (Quartus), Microchip, Efinix, Lattice Nexus and other families
-without an entry in `src/viviendo/oss.py` (a family is a table row, plus its part-name pattern, if nextpnr
+without an entry in `src/kiln/oss.py` (a family is a table row, plus its part-name pattern, if nextpnr
 supports it).
 
 | `toolchain` | Devices | `part` example | Constraints | Bitstream | Tools |
@@ -98,18 +102,18 @@ start the server from a shell where `librelane` is already on `PATH`. The first 
 
     {
       "mcpServers": {
-        "vivado": {
-          "command": "/path/to/viviendo/.venv/bin/viviendo",
+        "kiln": {
+          "command": "/path/to/kiln/.venv/bin/kiln",
           "args": ["serve"],
           "env": {
             "VIVADO_BIN": "/tools/Xilinx/Vivado/2024.2/bin",
-            "VIVIENDO_WORKSPACE": "/path/to/fpga-workspace"
+            "KILN_WORKSPACE": "/path/to/fpga-workspace"
           }
         }
       }
     }
 
-All projects live under `VIVIENDO_WORKSPACE` (default: the current directory). File
+All projects live under `KILN_WORKSPACE` (default: the current directory). File
 tools cannot leave it.
 
 ## Tools
@@ -178,16 +182,16 @@ Flows run in Vivado non-project batch mode, so the result depends only on files 
 
 ## CLI
 
-    viviendo tools
-    viviendo call project_init '{"project": "demo", "template": "counter"}'
-    viviendo call simulate     '{"project": "demo"}'
-    viviendo call build        '{"project": "demo", "until": "impl"}'
+    kiln tools
+    kiln call project_init '{"project": "demo", "template": "counter"}'
+    kiln call simulate     '{"project": "demo"}'
+    kiln call build        '{"project": "demo", "until": "impl"}'
 
 ## Safety
 
 - Everything in `fpga.json` that reaches a Tcl script is validated, and file paths are
   confined to the project (symlinks included).
-- `run_tcl` is arbitrary Tcl (it can `exec`). Disable it with `VIVIENDO_DISABLE_RUN_TCL=1`.
+- `run_tcl` is arbitrary Tcl (it can `exec`). Disable it with `KILN_DISABLE_RUN_TCL=1`.
 - `program_device` refuses to run without `confirm=true`.
 
 ## Tests

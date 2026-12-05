@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from viviendo import config, oss, parse, tools
+from kiln import config, oss, parse, tools
 
 def have(name: str) -> bool:
     return all(shutil.which(t) for t in oss.required_tools(oss.family(name)))

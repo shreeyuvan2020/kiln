@@ -56,8 +56,13 @@ class ToolError(Exception):
     """A problem the caller can fix; reported as {"ok": false, "error": ...}."""
 
 
+def env(name: str) -> str | None:
+    """An environment variable of this project; the VIVIENDO_ name it had before the rename still works."""
+    return os.environ.get(name) or os.environ.get(name.replace("KILN_", "VIVIENDO_", 1))
+
+
 def workspace_root() -> Path:
-    return Path(os.environ.get("VIVIENDO_WORKSPACE") or os.getcwd()).resolve()
+    return Path(env("KILN_WORKSPACE") or os.getcwd()).resolve()
 
 
 def inside(path: Path, root: Path) -> bool:

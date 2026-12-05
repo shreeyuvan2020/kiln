@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from viviendo import asic, config, tools
+from kiln import asic, config, tools
 
 needs_librelane = pytest.mark.skipif(
     not (os.environ.get("LIBRELANE_DIR") or shutil.which("librelane")),
