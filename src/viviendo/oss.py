@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .config import Project, SourceSet, ToolError
 from .jobs import Step
@@ -144,9 +144,9 @@ def _need_plain_paths(files: list[Path]) -> None:
                             "take. Rename the file or directory.")
 
 
-def _no_vhdl(ss: SourceSet, f: Family) -> None:
+def _no_vhdl(ss: SourceSet, toolchain: str) -> None:
     if ss.by_kind.get("vhdl"):
-        raise ToolError(f"The {f.name} flow takes Verilog / SystemVerilog only (VHDL would need the ghdl plugin for yosys).")
+        raise ToolError(f"The {toolchain} flow takes Verilog / SystemVerilog only (VHDL would need the ghdl plugin for yosys).")
 
 
 def _read_cmds(p: Project, ss: SourceSet) -> list[str]:
@@ -158,7 +158,7 @@ def _read_cmds(p: Project, ss: SourceSet) -> list[str]:
 
 def yosys_script(p: Project, ss: SourceSet, until: str) -> str:
     c, f = p.cfg, fam(p)
-    _no_vhdl(ss, f)
+    _no_vhdl(ss, f.name)
     _need_plain_paths(ss.ordered + list(ss.include_dirs))
     lines = _read_cmds(p, ss)
     lines += [f"chparam -set {k} {v} {c['top']}" for k, v in c["generics"].items()]
@@ -286,10 +286,11 @@ def _iverilog_flags(p: Project, ss: SourceSet) -> list[str]:
             *[a for k, v in p.cfg["defines"].items() for a in ("-D", f"{k}={v}")]]
 
 
-def compile_steps(p: Project, ss: SourceSet, cwd: Path) -> list[Step]:
-    """Compile-only check with iverilog (also elaborates, so undefined modules and bad ports show up)."""
-    _no_vhdl(ss, fam(p))
-    return [Step("iverilog", [find("iverilog"), "-g2012", "-t", "null", *_iverilog_flags(p, ss), *map(str, ss.ordered)], cwd)]
+def compile_steps(p: Project, ss: SourceSet, cwd: Path, exe: Callable[[str], str] = find) -> list[Step]:
+    """Compile-only check with iverilog (also elaborates, so undefined modules and bad ports show up).
+    `exe` turns a tool name into what to run (the asic toolchain runs it inside LibreLane's environment)."""
+    _no_vhdl(ss, p.cfg["toolchain"])
+    return [Step("iverilog", [exe("iverilog"), "-g2012", "-t", "null", *_iverilog_flags(p, ss), *map(str, ss.ordered)], cwd)]
 
 
 def cells_sim(f: Family) -> Path:
@@ -301,16 +302,16 @@ def cells_sim(f: Family) -> Path:
     raise ToolError(f"sim_unisim: yosys's {f.name}/cells_sim.v was not found next to {yosys}.")
 
 
-def sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path) -> list[Step]:
+def sim_steps(p: Project, ss: SourceSet, sim_top: str, sim_dir: Path, exe: Callable[[str], str] = find) -> list[Step]:
     """iverilog -> vvp. The testbench ends the run itself ($finish)."""
-    c, f = p.cfg, fam(p)
-    _no_vhdl(ss, f)
+    c = p.cfg
+    _no_vhdl(ss, c["toolchain"])
     files = list(map(str, ss.ordered))
     if c["sim_unisim"]:
-        files.append(str(cells_sim(f)))
+        files.append(str(cells_sim(fam(p))))
     params = [f"-P{sim_top}.{k}={v}" for k, v in c["generics"].items()]
-    comp = [find("iverilog"), "-g2012", "-s", sim_top, *params, *_iverilog_flags(p, ss), "-o", "sim.vvp", *files]
-    return [Step("iverilog", comp, sim_dir), Step("vvp", [find("vvp"), "-n", "sim.vvp"], sim_dir)]
+    comp = [exe("iverilog"), "-g2012", "-s", sim_top, *params, *_iverilog_flags(p, ss), "-o", "sim.vvp", *files]
+    return [Step("iverilog", comp, sim_dir), Step("vvp", [exe("vvp"), "-n", "sim.vvp"], sim_dir)]
 
 
 # ---------------------------------------------------------------- reports

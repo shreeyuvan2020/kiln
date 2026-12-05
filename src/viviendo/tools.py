@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from . import oss, parse, scripts, vivado
+from . import asic, oss, parse, scripts, vivado
 from .config import (
     BUILD_DIR, CONFIG_NAME, DEFAULTS, IDENT, SIM_TIME, TOOLCHAINS, Project, ToolError, inside,
     resolve_project_dir, tcl_safe, validate, workspace_root,
@@ -80,8 +80,17 @@ def _write_script(p: Project, name: str, text: str) -> Path:
 
 def _base(p: Project, job: Job, require_marker: bool) -> tuple[str, dict[str, Any]]:
     text = job.log_path.read_text(errors="replace") if job.log_path.exists() else ""
-    msgs = (parse.parse_messages if p.cfg["toolchain"] == "vivado" else oss.parse_messages)(text, p.root)
+    tc = p.cfg["toolchain"]
+    if tc == "vivado":
+        msgs = parse.parse_messages(text, p.root)
+    elif tc == "asic":
+        msgs = asic.parse_messages(text + "\n" + asic.run_logs(p), p.root)
+    else:
+        msgs = oss.parse_messages(text, p.root)
     completed = job.status == "succeeded" and (not require_marker or "@@DONE" in text)
+    if tc == "asic" and job.status == "failed" and asic.timing_failed_only(text) and (asic.run_dir(p) / "final").is_dir():
+        completed = True      # LibreLane exits 2 after a complete run whose only complaint is setup / hold violations
+        job.status = "succeeded"
     ok = completed and not msgs["counts"]["errors"]
     res: dict[str, Any] = {
         "ok": ok, "job_id": job.id, "status": job.status,
@@ -164,12 +173,27 @@ def environment_info(toolchain: str = "vivado") -> dict:
 
     `toolchain`: 'vivado' (AMD, default), or an open-source flow: 'ecp5' (Lattice ECP5), 'ice40' (Lattice
     iCE40), 'gowin' (Gowin); these need yosys, nextpnr, a bitstream packer, iverilog, and openFPGALoader to
-    program. Call this first. If tools are missing, tell the user how to install them (the result says how).
+    program. 'asic' is LibreLane, RTL to GDSII on the sky130A PDK (found through LIBRELANE_DIR or PATH).
+    Call this first. If tools are missing, tell the user how to install them (the result says how).
     """
     info: dict[str, Any] = {"ok": True, "workspace": str(workspace_root()), "running_jobs": [
         {"job_id": j.id, "kind": j.kind} for j in MANAGER._jobs.values() if not j.done.is_set()
     ]}
-    if _toolchain(toolchain) != "vivado":
+    if _toolchain(toolchain) == "asic":
+        try:
+            prefix = asic._prefix()
+        except ToolError as e:
+            return {**info, "toolchain": "asic", "tools_found": False, "problem": str(e)}
+        ver = asic.version()
+        pdk_ok = asic.pdk_installed("sky130A")
+        info.update(toolchain="asic", tools_found=ver is not None, librelane=ver, environment=next((x for x in prefix if x.endswith("shell.nix")), "PATH"),
+                    pdks={"sky130A": pdk_ok})
+        if ver is None:
+            info["problem"] = f"`librelane --version` failed in {info['environment']}. {asic.INSTALL_HINT}"
+        elif not pdk_ok:
+            info["note"] = "The sky130A PDK is not installed yet: the first build downloads it (about 2 GB)."
+        return info
+    if toolchain != "vivado":
         f = oss.family(toolchain)
         needed = oss.required_tools(f)
         tools = {t: {"path": shutil.which(t), "version": oss.version(t)} for t in (*needed, *oss.OPTIONAL_TOOLS)}
@@ -199,9 +223,12 @@ def list_parts(pattern: str = "xc7a35t*", limit: int = 50, toolchain: str = "viv
 
     The part names returned go into fpga.json's "part" field (e.g. xc7a35ticsg324-1L).
     Starts Vivado, so it takes several seconds. With an open-source toolchain ('ecp5', 'ice40', 'gowin'),
-    `pattern` and `limit` are ignored and the part-name format, devices and examples are listed.
+    `pattern` and `limit` are ignored and the part-name format, devices and examples are listed
+    (for 'asic' the part is the PDK: "sky130A").
     """
-    if _toolchain(toolchain) != "vivado":
+    if _toolchain(toolchain) == "asic":
+        return {"ok": True, **asic.devices()}
+    if toolchain != "vivado":
         return {"ok": True, **oss.devices(toolchain)}
     if not re.fullmatch(r"[A-Za-z0-9_\-*?]+", pattern):
         raise ToolError("pattern may only contain letters, digits, _ - * ?")
@@ -266,7 +293,9 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
     out-of-context so it needs no pin assignments; good for checking the toolchain).
     `toolchain`: 'vivado' (AMD, default), or 'ecp5' / 'ice40' / 'gowin' (open source: yosys + nextpnr;
     parts like "25k-CABGA256-6", "up5k-sg48", "GW1N-9C:GW1NR-LV9QN88PC6/I5"; constraints in .lpf / .pcf /
-    .cst). The counter template then leaves its pins to nextpnr and targets 100 MHz.
+    .cst). The counter template then leaves its pins to nextpnr and targets 100 MHz. 'asic' (LibreLane, part
+    "sky130A"): the counter template targets 100 MHz and sets FP_CORE_UTIL 30 (the default 50 leaves a design
+    this small too little room to place).
     """
     open_source = _toolchain(toolchain) != "vivado"
     if template not in ("empty", "counter"):
@@ -278,7 +307,8 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
     name = re.sub(r"[^A-Za-z0-9_]", "_", root.name) or "design"
     if not IDENT.match(name):
         name = "d_" + name
-    default_part = (oss.family(toolchain).examples[0] if open_source else "xc7a35ticsg324-1L") if template == "counter" else ""
+    example = {"vivado": "xc7a35ticsg324-1L", "asic": "sky130A"}.get(toolchain) or (oss.family(toolchain).examples[0] if open_source else "")
+    default_part = example if template == "counter" else ""
     cfg: dict[str, Any] = {"name": name, "part": part or default_part, "top": top}
     if open_source:
         cfg["toolchain"] = toolchain
@@ -286,6 +316,8 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
         cfg.update(top="top")
         if not open_source:
             cfg.update(out_of_context=True)
+        elif toolchain == "asic":
+            cfg.update(clock_mhz=100, asic={"FP_CORE_UTIL": 30})
         elif not oss.family(toolchain).clock_in_constraints:
             cfg.update(clock_mhz=100)          # no clock constraint in this format: nextpnr gets --freq
     validate({**DEFAULTS, **cfg})
@@ -298,7 +330,7 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
         if not open_source:
             files_to_write.append(("constraints/clock.xdc", _TEMPLATE_XDC))
         elif toolchain == "ecp5":
-            files_to_write.append(("constraints/clock.lpf", _TEMPLATE_LPF))
+            files_to_write.append(("constraints/clock.lpf", _TEMPLATE_LPF))   # asic: clock_mhz is enough, no .sdc
         for rel, text in files_to_write:
             (root / rel).write_text(text)
             files.append(rel)
@@ -319,7 +351,7 @@ def get_config(project: str = "") -> dict:
         warnings.append("No design sources match 'sources'.")
     if not tb:
         warnings.append("No testbench files match 'sim_sources'.")
-    if not cons and not p.cfg["out_of_context"]:
+    if not cons and not p.cfg["out_of_context"] and p.cfg["toolchain"] != "asic":
         ext = ".xdc" if p.cfg["toolchain"] == "vivado" else oss.fam(p).constraints
         warnings.append(f"No {ext} constraints: pins and clocks are unconstrained, so a bitstream will not be usable.")
     return {
@@ -335,9 +367,9 @@ def get_config(project: str = "") -> dict:
 def set_config(project: str, updates: dict[str, Any]) -> dict:
     """Merge `updates` into fpga.json (validated). A value of null resets that key to its default.
 
-    Keys: name, toolchain (vivado | ecp5 | ice40 | gowin), part, clock_mhz (open-source flows), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
+    Keys: name, toolchain (vivado | ecp5 | ice40 | gowin | asic), part, clock_mhz (open-source flows), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
     generics, defines, out_of_context, directives {synth,opt,place,phys_opt,route}, phys_opt,
-    flatten_hierarchy, jobs, sim_unisim.
+    flatten_hierarchy, jobs, sim_unisim, asic (LibreLane variables, e.g. {"FP_CORE_UTIL": 30}).
     """
     root = resolve_project_dir(project)
     Project.load(project)  # also checks the existing file is sane
@@ -428,7 +460,9 @@ def check_syntax(project: str = "", include_testbench: bool = False, wait_second
     lint = p.build / "lint"
     shutil.rmtree(lint, ignore_errors=True)
     lint.mkdir(parents=True)
-    if p.cfg["toolchain"] != "vivado":
+    if p.cfg["toolchain"] == "asic":
+        steps = asic.wrap(oss.compile_steps(p, ss, lint, asic.exe))
+    elif p.cfg["toolchain"] != "vivado":
         steps = oss.compile_steps(p, ss, lint)
     else:
         steps = scripts.compile_steps(p, ss, vivado.find_tool, lint)
@@ -476,7 +510,10 @@ def simulate(
     if ecp:
         if run_for:
             raise ToolError(f"run_for is not supported with toolchain {p.cfg['toolchain']}: end the run in the testbench with $finish.")
-        steps = oss.sim_steps(p, ss, top, sim_dir)
+        if p.cfg["toolchain"] == "asic":      # RTL simulation, with the iverilog of LibreLane's environment
+            steps = asic.wrap(oss.sim_steps(p, ss, top, sim_dir, asic.exe))
+        else:
+            steps = oss.sim_steps(p, ss, top, sim_dir)
     else:
         steps, batch = scripts.sim_steps(p, ss, top, run_for or None, vivado.find_tool, vivado.install_root(), sim_dir)
         (sim_dir / "vl_run.tcl").write_text(batch)
@@ -501,14 +538,22 @@ def simulate(
 def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
     """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'impl' (place & route), 'bitstream'.
 
-    Vivado, or yosys + nextpnr + the packer with an open-source toolchain. Returns errors/warnings with
+    Vivado, or yosys + nextpnr + the packer with an open-source toolchain. With 'asic' (LibreLane): 'rtl' =
+    lint, 'synth' = Yosys, 'impl' = place, route and timing analysis on all corners, 'bitstream' = the whole flow
+    (DRC, LVS, antenna: signed-off GDSII in build/librelane/runs/run/final/, with a layout image in render/);
+    its results are area, timing (wns_ns setup, whs_ns hold, per corner), power and signoff. Returns errors/warnings with
     file:line, resource utilisation, timing (wns, timing_met) and, for Vivado, power. Implementation
     can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...).
-    Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf; clock_mhz).
+    Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf; clock_mhz;
+    asic: clock_mhz or an .sdc).
     """
     p = Project.load(project)
     ecp = p.cfg["toolchain"] != "vivado"
-    if ecp:
+    is_asic = p.cfg["toolchain"] == "asic"
+    if is_asic:
+        steps = asic.build_steps(p, p.design_files(), until, p.constraint_files()[0])
+        _clear_outputs(p)
+    elif ecp:
         ss = p.design_files()
         steps = oss.build_steps(p, ss, until, p.build / "scripts" / f"build_{until}.ys")
         text = oss.yosys_script(p, ss, until)
@@ -523,13 +568,20 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
 
     def finalize(job: Job) -> dict:
         text, res = _base(p, job, require_marker=not ecp)
-        if ecp:
+        if is_asic:
+            res["stages_completed"] = asic.stages_completed(p)
+            res["results"] = asic.results(p)
+            if any("DPL-0036" in e["message"] for e in res["messages"]["errors"]):
+                res["hint"] = ("Detailed placement failed: the die is too small or too dense to place the cells. "
+                               'Lower the core utilization: set_config(project, {"asic": {"FP_CORE_UTIL": 30}}).')
+        elif ecp:
             res["stages_completed"] = oss.stages_completed(text, job.status == "succeeded", until)
             res["results"] = oss.results(p)
         else:
             res["stages_completed"] = parse.stages_done(text)
             res["results"] = _results(p)
-        res["artifacts"] = sorted(p.rel(f) for pat in ("*.bit", "*.bin", "*.fs", "*.dcp", "*.config", "*.asc") for f in p.build.glob(pat))
+        res["artifacts"] = asic.artifacts(p) if is_asic else sorted(
+            p.rel(f) for pat in ("*.bit", "*.bin", "*.fs", "*.dcp", "*.config", "*.asc") for f in p.build.glob(pat))
         timing = res["results"].get("timing", {})
         if res["ok"] and timing.get("timing_met") is False:
             res["hint"] = "Build finished but timing is NOT met (negative WNS). Use get_report kind=timing_paths, then fix RTL, relax the clock, or set directives."
@@ -583,10 +635,14 @@ def get_report(
     stage: 'synth' (post-synthesis) or 'route' (post-implementation).
     n: number of paths / nets. Reports the build already produced are returned instantly;
     others are generated from the checkpoint (set regenerate=true after changing n or delay_type).
+    With toolchain asic: utilization (stage synth: cell counts; route: area), timing_summary, timing_paths
+    (worst corner; delay_type 'min' for hold), power, drc, lvs, antenna, read from the last build's run directory.
     """
     p = Project.load(project)
     if stage not in ("synth", "route"):
         raise ToolError("stage must be 'synth' or 'route'")
+    if p.cfg["toolchain"] == "asic":
+        return asic.report(p, kind, stage, delay_type, max_chars)
     if p.cfg["toolchain"] != "vivado":
         return _oss_report(p, kind, stage, max_chars)
     if kind == "route_status" and stage != "route":
@@ -665,6 +721,8 @@ def program_device(project: str = "", bitstream: str = "", device_index: int = 0
     `device_index` is for Vivado only.
     """
     p = Project.load(project)
+    if p.cfg["toolchain"] == "asic":
+        raise ToolError("An asic design has no device to program: the result is a GDSII file (build until='bitstream').")
     if not confirm:
         raise ToolError("Programming hardware needs confirm=true. Only do this when the user asked for it.")
     ecp = p.cfg["toolchain"] != "vivado"

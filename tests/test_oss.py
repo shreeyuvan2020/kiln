@@ -87,7 +87,7 @@ def test_part_names():
 
 
 def test_every_toolchain_has_a_family_and_vice_versa():
-    assert set(config.TOOLCHAINS) == {"vivado", *oss.FAMILIES}
+    assert set(config.TOOLCHAINS) == {"vivado", "asic", *oss.FAMILIES}
     for name, f in oss.FAMILIES.items():
         assert f.name == name and f.constraints.startswith(".") and f.bit_ext.startswith(".")
         for example in f.examples:

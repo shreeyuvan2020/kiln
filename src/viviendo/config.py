@@ -19,7 +19,7 @@ BUILD_DIR = "build"
 
 DEFAULTS: dict[str, Any] = {
     "name": "design",
-    "toolchain": "vivado",   # vivado (AMD) | ecp5 | ice40 | gowin (open source: yosys + nextpnr)
+    "toolchain": "vivado",   # vivado (AMD) | ecp5 | ice40 | gowin (open source: yosys + nextpnr) | asic (LibreLane)
     "part": "",
     "top": "top",
     "sources": ["src/**/*.v", "src/**/*.sv", "src/**/*.vhd", "src/**/*.vhdl", "src/**/*.vh", "src/**/*.svh"],
@@ -35,8 +35,9 @@ DEFAULTS: dict[str, Any] = {
     "phys_opt": True,
     "flatten_hierarchy": "",  # none | rebuilt | full ("" = Vivado default)
     "jobs": 4,
-    "clock_mhz": 0,          # open-source flows: nextpnr's target frequency when the constraints give none
+    "clock_mhz": 0,          # open-source flows: nextpnr's target frequency (asic: LibreLane's clock period) when the constraints give none
     "sim_unisim": False,     # link Xilinx primitive models + glbl into simulation
+    "asic": {},              # asic toolchain: LibreLane configuration variables, e.g. {"FP_CORE_UTIL": 30}
 }
 
 IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -47,7 +48,7 @@ SIM_TIME = re.compile(r"^\d+\s*(fs|ps|ns|us|ms|s)$")
 _UNSAFE_PATH = re.compile(r"[{}\[\]$\"\\;\n\r\x00]")
 SOURCE_KINDS = {".v": "verilog", ".sv": "systemverilog", ".vhd": "vhdl", ".vhdl": "vhdl"}
 HEADER_EXTS = {".vh", ".svh"}
-TOOLCHAINS = ("vivado", "ecp5", "ice40", "gowin")   # oss.FAMILIES holds all but the first
+TOOLCHAINS = ("vivado", "ecp5", "ice40", "gowin", "asic")   # oss.FAMILIES holds the three in the middle
 DIRECTIVE_STAGES = {"synth", "opt", "place", "phys_opt", "route"}
 
 
@@ -188,6 +189,8 @@ class Project:
     def constraint_files(self) -> tuple[list[Path], list[str]]:
         if self.cfg["toolchain"] == "vivado":
             ext = ".xdc"
+        elif self.cfg["toolchain"] == "asic":
+            ext = ".sdc"
         else:
             from .oss import fam
             ext = fam(self).constraints
@@ -226,7 +229,14 @@ def validate(cfg: dict[str, Any]) -> None:
             need(not os.path.isabs(x) and ".." not in Path(x).parts, f"{key} entry {x!r} must be a relative path inside the project")
             tcl_safe(x)
     need(cfg["toolchain"] in TOOLCHAINS, f"toolchain must be one of {list(TOOLCHAINS)}")
-    if cfg["toolchain"] != "vivado":
+    if cfg["toolchain"] == "asic":
+        from .asic import parse_part, validate_overrides
+        need(isinstance(cfg["part"], str), "part must be a string")
+        if cfg["part"]:
+            parse_part(cfg["part"])
+        validate_overrides(cfg["asic"])
+        need(not cfg["sim_unisim"], "sim_unisim links Xilinx models and does not apply to the asic toolchain")
+    elif cfg["toolchain"] != "vivado":
         from .oss import parse_part
         need(isinstance(cfg["part"], str), "part must be a string")
         if cfg["part"]:

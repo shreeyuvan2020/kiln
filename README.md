@@ -2,7 +2,8 @@
 
 A wrapper around FPGA toolchains that lets an LLM agent design FPGAs: **AMD Vivado** (any AMD/Xilinx
 device), and the open-source **yosys + nextpnr** flows for **Lattice ECP5** (Icepi Zero, ULX3S, OrangeCrab, ...),
-**Lattice iCE40** (iCEBreaker, ...) and **Gowin** (Tang Nano, ...). It exposes them as 17 tools over **MCP**
+**Lattice iCE40** (iCEBreaker, ...) and **Gowin** (Tang Nano, ...), plus an **ASIC** flow, RTL to GDSII with
+[LibreLane](https://librelane.readthedocs.io) on the open sky130A PDK. It exposes them as 17 tools over **MCP**
 (Model Context Protocol) and as a plain **CLI**; it works with any MCP-capable agent. Three more tools for
 designing hardware around a GGUF model are optional (see below).
 
@@ -40,6 +41,7 @@ supports it).
 | `ecp5` | Lattice ECP5 | `25k-CABGA256-6` | `.lpf` | `.bit` | yosys, nextpnr-ecp5, ecppack |
 | `ice40` | Lattice iCE40 | `up5k-sg48` | `.pcf` | `.bin` | yosys, nextpnr-ice40, icepack |
 | `gowin` | Gowin GW1N / GW2A | `GW1N-9C:GW1NR-LV9QN88PC6/I5` | `.cst` | `.fs` | yosys, nextpnr-gowin, gowin_pack (Apicula) |
+| `asic` | SkyWater sky130A (LibreLane) | `sky130A` (the PDK) | `.sdc` (optional) | GDSII | LibreLane: Yosys, OpenROAD, Magic, KLayout, Netgen |
 
 Differences between `vivado` and the open-source ones:
 
@@ -67,6 +69,30 @@ Checked with the real tools in this repo's tests: ECP5 on the Icepi Zero blinky,
 (Tang Nano 9K, `GW1N-9C`) on a counter. With the open-source flows, pins left out of the constraints are placed by
 nextpnr (fine for experiments, not for a board); `program_device` is untested on real hardware for all of them.
 Debian's openFPGALoader 0.13 does not know `icepi-zero`: use a newer one, or `cable="ft231X"`.
+
+### ASIC: LibreLane on sky130A
+
+`toolchain: "asic"` runs LibreLane's classic flow (lint, Yosys, floorplan, place, CTS, route, STA on 9 corners,
+Magic and KLayout DRC, Netgen LVS, antenna check) and reports what a chip designer looks at. Install LibreLane with
+[Nix](https://librelane.readthedocs.io/en/stable/installation/nix_installation/), clone
+`https://github.com/librelane/librelane`, and start the server with `LIBRELANE_DIR=/path/to/that/clone` (every command
+then runs in the clone's `nix-shell`, which also provides the `iverilog` used by `check_syntax` and `simulate`). Or
+start the server from a shell where `librelane` is already on `PATH`. The first build downloads the sky130A PDK
+(about 2 GB, to `~/.ciel`); a small design takes under a minute.
+
+- `part` is the PDK (`"sky130A"`), `clock_mhz` sets the clock (the port must be named `clk`, or set `CLOCK_PORT` below),
+  and any other LibreLane variable goes in the `asic` object of `fpga.json`, e.g. `{"FP_CORE_UTIL": 30, "CLOCK_PORT": "clock"}`
+  (values: numbers, booleans, plain words, lists of those; the variables that `top`, `sources`, `defines`, `generics`
+  and `clock_mhz` set are refused). An optional `constraints/*.sdc` replaces the generated constraints.
+- `build(until=...)`: `rtl` = lint, `synth` = Yosys, `impl` = place, route and timing analysis, `bitstream` = the whole
+  flow, signed-off GDSII in `build/librelane/runs/run/final/` (`gds`, `lef`, `def`, `spice`, netlists, `render/*.png`).
+- `results`: `area` (die / core / cell area, utilization), `timing` (`wns_ns` = worst setup slack and `whs_ns` = worst hold
+  slack over all corners, positive is met, per-corner rows, `timing_met`), `power` (nom_tt corner, all corners' totals) and
+  `signoff` (DRC, LVS, antenna, slew / cap / fanout counts and LibreLane's Passed / Failed verdict). Violations of
+  setup or hold are not build errors: the flow finishes and `timing_met` is false. Detailed placement failing on a
+  tiny design is the usual error; lower `FP_CORE_UTIL` (the `counter` template already does).
+- `get_report`: `utilization` (synth: cell counts; route: area), `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`.
+- Not applicable: VHDL, `out_of_context`, `program_device`, `run_tcl`, `sim_unisim`.
 
 ## Use with an agent (MCP)
 

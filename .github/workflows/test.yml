@@ -20,3 +20,27 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tcl yosys nextpnr-ecp5 fpga-trellis nextpnr-ice40 fpga-icestorm iverilog
       - run: pip install -e '.[dev]'
       - run: pytest -q -rs
+
+  # The asic toolchain's real flow: LibreLane from the FOSSi Foundation's Nix binary cache (without the cache, Nix
+  # builds yosys, OpenROAD and KLayout from source), pinned to the revision the tests were written against.
+  asic:
+    runs-on: ubuntu-latest
+    env:
+      LIBRELANE_REV: 8494d4fea0ddd9bee12ea5e42a38b59438c2b128
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://nix-cache.fossi-foundation.org
+            extra-trusted-public-keys = nix-cache.fossi-foundation.org:3+K59iFwXqKsL7BNu6Guy0v+uTlwsxYQxjspXzqLYQs=
+      - run: git clone https://github.com/librelane/librelane ~/librelane && git -C ~/librelane checkout "$LIBRELANE_REV"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.ciel
+          key: ciel-sky130A-${{ env.LIBRELANE_REV }}
+      - run: pip install -e '.[dev]'
+      - run: LIBRELANE_DIR=~/librelane pytest -q -rs tests/test_asic.py
