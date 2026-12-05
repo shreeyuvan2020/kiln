@@ -210,7 +210,8 @@ def test_macro_rules(env):
     assert "macros are for the asic toolchain" in tools.set_config("v", {"macros": ok})["error"]
 
 
-def test_macro_layout_and_config(env, fake_pdk):
+def test_macro_layout_and_config(env, fake_pdk, monkeypatch):
+    monkeypatch.setattr(asic, "_prefix", lambda: [])                                        # no LibreLane needed to build the command line
     tools.project_init("a", toolchain="asic", template="counter")
     two = {RAM: {"instances": {"u0": {}, "u1": {"orientation": "FS"}}}}
     tools.set_config("a", {"macros": two})
@@ -370,7 +371,8 @@ def test_real_gate_level_simulation_applies_the_sdf_delays(env):
 
 
 # ------------------------------------------------------------------ gf180mcuD
-def test_gf180_defaults(env):
+def test_gf180_defaults(env, monkeypatch):
+    monkeypatch.setattr(asic, "_prefix", lambda: [])
     assert tools.project_init("g", part="gf180mcuD", toolchain="asic", template="counter")["ok"]
     cfg = tools.get_config("g")["config"]
     assert cfg["part"] == "gf180mcuD" and cfg["clock_mhz"] == 50                                  # 5 V cells are slower
