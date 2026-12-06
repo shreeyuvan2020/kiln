@@ -8,7 +8,7 @@ module tb;
         @(negedge clk); data = 8'h55; start = 1;
         @(negedge clk); start = 0;                       // the clock edge in between accepted the byte; tx is now the start bit
         if (tx !== 1'b0 || busy !== 1'b1) begin $display("FAIL: no start bit"); errors = errors + 1; end
-        for (t = 1; t < 40; t = t + 1) @(negedge clk);
+        for (t = 1; t < 41; t = t + 1) @(negedge clk);      // 4 clocks per bit, 10 bits: busy through cycle 39, idle from cycle 40
         if (tx !== 1'b1 || busy !== 1'b0) begin $display("FAIL: not idle after the frame"); errors = errors + 1; end
         if (errors == 0) $display("PASS: basic frame seen");
         $finish;

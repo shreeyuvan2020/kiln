@@ -13,8 +13,7 @@ module tb;
         // -128 * -128 four times = 65536 needs all 18 bits
         valid_in = 1; a = 32'h80808080; b = 32'h80808080;
         @(negedge clk); valid_in = 0;
-        @(negedge clk);
-        @(negedge clk);
+        @(negedge clk);                                              // two cycles after the operands: the result
         if (valid_out !== 1'b1 || sum !== 18'sd65536) begin $display("FAIL: valid_out=%b sum=%0d", valid_out, sum); errors = errors + 1; end
         if (errors == 0) $display("PASS: all checks passed");
         $finish;

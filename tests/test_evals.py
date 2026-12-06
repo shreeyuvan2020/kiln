@@ -1,6 +1,8 @@
 """The eval's static checks: every task is complete and the report statistics are right. The graders themselves run the real flow and
 are exercised by `python evals/run_eval.py --agent oracle|lazy` (see evals/README.md), not here."""
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -32,3 +34,29 @@ def test_mcnemar_and_wilson():
     lo, hi = report.wilson(5, 5)
     assert lo == pytest.approx(0.5655, abs=1e-3) and hi == 1.0
     assert report.wilson(0, 0) == (0.0, 0.0)
+
+
+@pytest.mark.skipif(not shutil.which("iverilog"), reason="needs iverilog")
+@pytest.mark.parametrize("task", TASKS, ids=lambda t: t.name)
+def test_visible_testbench_accepts_the_reference_and_rejects_the_stub(task, tmp_path):
+    """An agent is told to make the visible testbench pass: it must pass the reference solution, or a correct answer looks wrong.
+    (The stubs of the repair tasks pass or fail to compile by design; only tasks with a `TODO` stub must fail.)"""
+    def run(src_dir):
+        for i, f in enumerate(sorted(src_dir.glob("*.v"))):
+            shutil.copy(f, tmp_path / f"d{i}_{f.name}")
+        shutil.copy(task / "start" / "design" / "tb" / "tb.v", tmp_path / "tb.v")
+        c = subprocess.run(["iverilog", "-g2012", "-s", "tb", "-o", "s.vvp", *map(str, tmp_path.glob("*.v"))], cwd=tmp_path, capture_output=True, text=True)
+        if c.returncode:
+            return None
+        out = subprocess.run(["vvp", "-n", "s.vvp"], cwd=tmp_path, capture_output=True, text=True).stdout
+        for f in tmp_path.glob("*.v"):
+            f.unlink()
+        return "PASS" in out and "FAIL" not in out
+
+    ref = task / "ref" / "design" / "src"
+    if not ref.is_dir() or not list(ref.glob("*.v")):
+        pytest.skip("no reference RTL (the answer is a measurement)")
+    assert run(ref) is True
+    stub = task / "start" / "design" / "src"
+    if any("TODO" in f.read_text() for f in stub.glob("*.v")):
+        assert run(stub) is not True
