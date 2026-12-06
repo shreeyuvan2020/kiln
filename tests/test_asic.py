@@ -518,7 +518,8 @@ def test_sweep_input_rules(env, monkeypatch):
     tools.project_init("a", toolchain="asic", template="counter")
     p = config.Project.load("a")
     ss = p.design_files()
-    for variable, values, until in (("clock_mhz", [], "impl"), ("clock_mhz", list(range(1, 10)), "impl"), ("clock_mhz", [50, "x"], "impl"),
+    for variable, values, until in (("clock_mhz", [], "impl"), ("clock_mhz", list(range(1, 10)), "impl"), ("clock_mhz", [0], "impl"), ("FP_CORE_UTIL", [-5], "impl"),
+                                    ("clock_mhz", [50, 50], "impl"), ("clock_mhz", [50, "x"], "impl"),
                                     ("clock_mhz", [50], "synth"), ("lower", [1], "impl"), ("DESIGN_NAME", [1], "impl"),
                                     ("clock_mhz", [float("nan")], "impl"), ("clock_mhz", [True], "impl")):
         with pytest.raises(tools.ToolError):

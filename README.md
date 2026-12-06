@@ -123,7 +123,7 @@ the server from a shell where `librelane` is on `PATH`. The first build with a P
 |---|---|
 | Setup | `environment_info`, `list_parts`, `project_init`, `get_config`, `set_config` |
 | Files | `write_file`, `read_file`, `list_files`, `clean` |
-| Verify | `check_syntax`, `simulate`, `build(until=rtl\|synth\|impl\|bitstream)` |
+| Verify | `check_syntax`, `simulate`, `build(until=rtl\|synth\|impl\|bitstream)`, `sweep` (asic), `shuttle_check` (asic) |
 | Analyse | `get_report`, `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
 | Models (`[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
@@ -171,6 +171,19 @@ implementations differ by ~0.5-1% in the logits. Compare stage by stage, where h
 | stories260K (F32) | 1.2 MB | fits on-chip |
 | stories15M (Q4_0) | 18 MB | DDR, ~875 tok/s ceiling |
 | TinyLlama 1.1B (Q4_0, Q8_0 head) | 652 MB | DDR, ~19 tok/s ceiling |
+
+## Limits
+
+- The Vivado flow is tested against a fake Vivado and was checked by hand on a real one; `program_device` is untested on real hardware.
+- The asic flow is exercised in CI on small designs (a counter, an SRAM macro design) on sky130A and gf180mcuD only.
+  With SRAM macros DRC and LVS are skipped (Magic cannot read OpenRAM's GDS), and `shuttle_check` marks such a build as not ready.
+- `gguf_inspect(chip=...)` and the `sweep` / `shuttle_check` tools give planning figures and screening checks, not signoff.
+  The pad ring and seal ring of a shuttle slot are not checked.
+
+## Evals
+
+`evals/` holds 10 tasks, a harness and a report script that compare an agent with a plain shell, a shell plus a LibreLane cheat
+sheet, and kiln. See [evals/README.md](evals/README.md); no agent results are published yet.
 
 ## Safety
 

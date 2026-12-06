@@ -343,7 +343,7 @@ def project_init(project: str, part: str = "", top: str = "top", template: str =
 def get_config(project: str = "") -> dict:
     """Return the effective fpga.json (defaults filled in) and the files its globs currently match."""
     p = Project.load(project)
-    ss, sim = p.design_files(), p.sim_files()
+    ss = p.design_files()
     cons, _ = p.constraint_files()
     tb, _ = p.expand(p.cfg["sim_sources"])
     warnings = []

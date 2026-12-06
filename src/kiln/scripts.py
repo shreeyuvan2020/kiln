@@ -157,7 +157,7 @@ def adhoc_wrapper(p: Project, user_script: Path, checkpoint: Path | None) -> str
 
 
 def parts_tcl(pattern: str) -> str:
-    return _wrap([f"puts \"@@PARTS_BEGIN\"", f"foreach p [get_parts {pattern}] {{ puts \"@@PART $p\" }}", 'puts "@@PARTS_END"'], 4)
+    return _wrap(["puts \"@@PARTS_BEGIN\"", f"foreach p [get_parts {pattern}] {{ puts \"@@PART $p\" }}", 'puts "@@PARTS_END"'], 4)
 
 
 def program_tcl(bit: Path, device_index: int) -> str:

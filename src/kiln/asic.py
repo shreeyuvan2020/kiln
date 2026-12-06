@@ -484,8 +484,10 @@ def sweep_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
     if not (variable == "clock_mhz" or _KEY.match(variable or "")):
         raise ToolError("variable must be 'clock_mhz' or a LibreLane variable name such as FP_CORE_UTIL.")
     for v in values:
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ToolError(f"sweep values must be numbers; got {v!r}.")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+            raise ToolError(f"sweep values must be positive numbers; got {v!r}.")
+    if len(set(values)) != len(values):
+        raise ToolError("sweep values must be distinct: a repeated value runs the same flow twice.")
     if variable != "clock_mhz":
         validate_overrides({variable: values[0]})        # reserved names and key syntax
     pdk = _check_inputs(p, ss, until, constraint_files)
