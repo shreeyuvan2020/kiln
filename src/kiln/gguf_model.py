@@ -173,3 +173,56 @@ def open_model(path: Path) -> GGUFModel:
     if not path.is_file():
         raise ToolError(f"{path} does not exist.")
     return GGUFModel(path)
+
+
+def chip_fit(chip: str, die_mm2: float, sram_fraction: float, ext_gbps: float, s: dict[str, Any]) -> dict[str, Any]:
+    """Size a model against a custom chip: what fits on a die of `die_mm2` on an open PDK, and tokens/s from it.
+
+    `chip` is a PDK (sky130A, gf180mcuD; die_mm2 required) or a shuttle slot (wafer.space/1x1, ...; die_mm2 defaults to its
+    core). `sram_fraction` of the die is SRAM macros, the rest logic; `ext_gbps` is the external memory bandwidth for
+    whatever does not fit on-chip. `s` is the summary of the model. Densities are kiln's measurements (asic.PDKS): a rough
+    plan, not a result of place and route."""
+    from . import asic, shuttle
+
+    if chip in shuttle.SLOTS:
+        slot = shuttle.SLOTS[chip]
+        pdk_name, die = slot.pdk, die_mm2 or slot.core_mm2
+        where = f"{chip}: its core is {slot.core_mm2} mm2 (the pad ring and seal ring are outside it)"
+    elif chip in asic.PDKS:
+        pdk_name, die, where = chip, die_mm2, f"{chip} with a die of {die_mm2} mm2"
+        if die <= 0:
+            raise ToolError("For a PDK, give die_mm2 (the area available to the design, in mm2).")
+    else:
+        raise ToolError(f"Unknown chip {chip!r}; give a PDK {sorted(asic.PDKS)} with die_mm2, or a shuttle slot {sorted(shuttle.SLOTS)}.")
+    if not 0.05 <= sram_fraction <= 0.95:
+        raise ToolError("sram_fraction must be between 0.05 and 0.95.")
+    pdk = asic.PDKS[pdk_name]
+    weights, per_token, kv = s["weight_bytes"], s["bytes_read_per_token"], s["kv_cache_bytes_fp16_full_context"]
+    sram_bytes = die * sram_fraction * pdk.sram_kb_mm2 * 1024
+    logic_mm2 = die * (1 - sram_fraction)
+    macs = int(logic_mm2 * 1e6 / pdk.mac_die_um2)
+    macs_per_token = s["parameters"]
+    compute = macs * pdk.mac_mhz * 1e6 / macs_per_token
+    on_chip = weights <= sram_bytes
+    streamed = max(per_token - sram_bytes, 0)
+    memory = ext_gbps * 1e9 / streamed if streamed else None
+    tps = min(x for x in (compute, memory) if x is not None)
+    if on_chip:
+        bound = "Weights fit in on-chip SRAM: speed is limited by compute (MAC count x clock)."
+    elif memory is not None and memory < compute:
+        bound = f"Most weights stream from external memory ({ext_gbps} GB/s): speed is limited by that bandwidth."
+    else:
+        bound = "Compute-limited."
+    return {
+        "chip": chip, "pdk": pdk_name, "area": where, "die_mm2": round(die, 3), "sram_fraction": sram_fraction,
+        "sram_bytes": int(sram_bytes), "weights_fit_on_chip": on_chip, "kv_cache_fits_too": weights + kv <= sram_bytes,
+        "die_mm2_for_weights_in_sram": round(weights / (pdk.sram_kb_mm2 * 1024) / sram_fraction, 2),
+        "mac_units": macs, "mac_mhz": pdk.mac_mhz, "macs_per_token": macs_per_token,
+        "tokens_per_s_compute_ceiling": round(compute, 2),
+        "external_gbps": ext_gbps, "bytes_streamed_per_token": int(streamed),
+        "tokens_per_s_memory_ceiling": None if memory is None else round(memory, 2),
+        "tokens_per_s_ceiling": round(tps, 2), "assessment": bound,
+        "assumptions": (f"SRAM {pdk.sram_kb_mm2} KB/mm2 (the PDK's densest macro), one 8x8 MAC with accumulator per "
+                        f"{pdk.mac_die_um2:,.0f} um2 of logic die at {pdk.mac_mhz} MHz (kiln's own place-and-route of an unpipelined MAC), "
+                        "one MAC per weight per token, no control logic, buffers or pad ring. Pipelining raises the clock and the area."),
+    }

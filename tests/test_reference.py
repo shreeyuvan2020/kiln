@@ -176,3 +176,25 @@ def test_compare_needs_vectors_and_dumps(env, model_ws):
     assert tools.compare_vectors("hw")["ok"] is False
     assert tools.make_test_vectors("hw", model_ws, tokens=[99999])["ok"] is False
     assert tools.make_test_vectors("hw", model_ws, layers=[7])["ok"] is False
+
+
+def test_gguf_inspect_sizes_a_model_for_a_chip(model_ws):
+    r = tools.gguf_inspect(model_ws, chip="sky130A", die_mm2=0.5)
+    assert r["weight_bytes"] == 101376 and r["parameters"] == 127296 and r["bytes_read_per_token"] == 82980   # the fixture's own numbers
+    c = r["chip"]
+    # by hand: SRAM = 0.5 mm2 * 0.6 * 7.2 KB/mm2 * 1024 = 2211 B; logic 0.2 mm2 / 21,600 um2 = 9 MACs at 85 MHz
+    assert c["sram_bytes"] == 2211 and not c["weights_fit_on_chip"] and c["mac_units"] == 9
+    assert c["tokens_per_s_compute_ceiling"] == round(9 * 85e6 / 127296, 2)                            # 6009.62
+    assert c["bytes_streamed_per_token"] == 80768 and c["tokens_per_s_memory_ceiling"] == round(0.2e9 / 80768.16, 2)
+    assert c["tokens_per_s_ceiling"] == c["tokens_per_s_memory_ceiling"] < c["tokens_per_s_compute_ceiling"]
+    assert c["die_mm2_for_weights_in_sram"] == round(101376 / (7.2 * 1024) / 0.6, 2)                   # 22.92
+    # a die big enough for the weights is compute-limited and streams nothing
+    big = tools.gguf_inspect(model_ws, chip="sky130A", die_mm2=40)["chip"]
+    assert big["weights_fit_on_chip"] and big["tokens_per_s_memory_ceiling"] is None and "compute" in big["assessment"]
+    assert big["tokens_per_s_ceiling"] == big["tokens_per_s_compute_ceiling"]
+    # a slot defaults to its core; gf180 SRAM is less dense than sky130's
+    slot = tools.gguf_inspect(model_ws, chip="wafer.space/1x1", ddr_gbps=1)["chip"]
+    assert slot["die_mm2"] == 12.93 and slot["pdk"] == "gf180mcuD" and slot["external_gbps"] == 1
+    assert slot["sram_bytes"] < tools.gguf_inspect(model_ws, chip="sky130A", die_mm2=12.93)["chip"]["sram_bytes"]
+    for bad in ({"chip": "sky130A"}, {"chip": "intel18", "die_mm2": 5}, {"chip": "sky130A", "die_mm2": 5, "sram_fraction": 1.0}):
+        assert tools.gguf_inspect(model_ws, **bad)["ok"] is False

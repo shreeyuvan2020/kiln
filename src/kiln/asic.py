@@ -42,10 +42,14 @@ class Pdk:
     clock_mhz: int      # clock of the counter template
     macros: bool        # SRAM macros known (SRAM_MACROS)
     klayout_drc: bool   # LibreLane has a KLayout DRC deck for it
+    sram_kb_mm2: float  # KB per mm^2 of the PDK's densest SRAM macro (from its LEF size); for sizing estimates
+    mac_die_um2: float  # die area per unpipelined 8x8 multiply + 24-bit accumulate (MAC), as kiln measured it (utilization ~55%)
+    mac_mhz: float      # the clock that unpipelined MAC met
 
 
-PDKS = {"sky130A": Pdk("sky130_fd_sc_hd", "nom_tt_025C_1v80", 100, True, True),
-        "gf180mcuD": Pdk("gf180mcu_fd_sc_mcu7t5v0", "nom_tt_025C_5v00", 50, False, False)}   # 5 V, 5 metal layers
+# SRAM: sky130 sky130_sram_2kbyte_1rw1r_32x512_8 (683.1 x 416.54 um, 2 KB); gf180 sram512x8m8wm1 (431.86 x 484.88 um, 512 B).
+PDKS = {"sky130A": Pdk("sky130_fd_sc_hd", "nom_tt_025C_1v80", 100, True, True, 7.2, 21_600, 85),
+        "gf180mcuD": Pdk("gf180mcu_fd_sc_mcu7t5v0", "nom_tt_025C_5v00", 50, False, False, 2.45, 43_700, 43)}   # 5 V, 5 metal layers
 PART_HELP = 'asic part is the PDK: "sky130A" (SkyWater 130 nm) or "gf180mcuD" (GlobalFoundries 180 nm, as on wafer.space).'
 RESERVED = {"DESIGN_NAME", "VERILOG_FILES", "VERILOG_INCLUDE_DIRS", "VERILOG_DEFINES", "SYNTH_PARAMETERS",
             "PNR_SDC_FILE", "SIGNOFF_SDC_FILE", "CLOCK_PERIOD", "MACROS"}
@@ -405,8 +409,8 @@ def config_json(p: Project, ss: SourceSet, constraint_files: list[Path], work: P
     return {**cfg, **c["asic"]}
 
 
-def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path]) -> list[Step]:
-    """One LibreLane run, as far as `until` says. Writes build/librelane/config.json; cwd is build/librelane."""
+def _check_inputs(p: Project, ss: SourceSet, until: str, constraint_files: list[Path]) -> str:
+    """The checks every LibreLane run needs; returns the PDK."""
     c = p.cfg
     if until not in STAGES:
         raise ToolError(f"until must be one of {list(STAGES)}")
@@ -425,22 +429,110 @@ def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
         if re.search(r"[\s#'\"]", str(f)):
             raise ToolError(f"Path {str(f)!r} contains a space or one of # ' \", which LibreLane's scripts cannot take. "
                             "Rename the file or directory.")
-    work = p.build / "librelane"
+    return pdk
+
+
+def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
+              ignore_failure: bool = False) -> Step:
+    """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run)."""
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     config = work / "config.json"
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--overwrite", "--hide-progress-bar",
-            "--log-level", "VERBOSE", "--jobs", str(c["jobs"])]
-    to = "KLayout.Render" if until == "bitstream" and c["macros"] else _TO[until]
+            "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
+    to = "KLayout.Render" if until == "bitstream" and p.cfg["macros"] else _TO[until]
     if to:
         argv += ["--to", to]
-    return [Step("librelane", in_env(argv), work)]
+    return Step(name, in_env(argv), work, ignore_failure)
 
 
-def stages_completed(p: Project) -> list[str]:
-    """Stages whose last step wrote its state: read from the run directory, so it is right after a failure too."""
-    rd = run_dir(p)
+def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path]) -> list[Step]:
+    """One LibreLane run, as far as `until` says. Writes build/librelane/config.json; cwd is build/librelane."""
+    pdk = _check_inputs(p, ss, until, constraint_files)
+    return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk)]
+
+
+# ---------------------------------------------------------------- sweeps
+MAX_SWEEP = 8
+SWEEP_STAGES = ("impl", "bitstream")
+
+
+def sweep_dir(p: Project, i: int) -> Path:
+    return p.build / "sweep" / str(i)
+
+
+def sweep_project(p: Project, variable: str, value: Any) -> Project:
+    """A copy of the project with one value changed: `clock_mhz`, or a LibreLane variable of the `asic` object."""
+    from .config import validate
+
+    cfg = {**p.cfg}
+    if variable == "clock_mhz":
+        cfg["clock_mhz"] = value
+    else:
+        cfg["asic"] = {**cfg["asic"], variable: value}
+    validate(cfg)
+    return Project(p.root, cfg)
+
+
+def sweep_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], variable: str, values: list[Any]) -> list[Step]:
+    """One LibreLane run per value, each in build/sweep/<i>/, one after the other; a failing point does not stop the rest."""
+    if until not in SWEEP_STAGES:
+        raise ToolError(f"until must be one of {list(SWEEP_STAGES)}: a sweep compares timing, which needs place and route.")
+    if not isinstance(values, list) or not 1 <= len(values) <= MAX_SWEEP:
+        raise ToolError(f"values must be a list of 1 to {MAX_SWEEP} numbers.")
+    if not (variable == "clock_mhz" or _KEY.match(variable or "")):
+        raise ToolError("variable must be 'clock_mhz' or a LibreLane variable name such as FP_CORE_UTIL.")
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ToolError(f"sweep values must be numbers; got {v!r}.")
+    if variable != "clock_mhz":
+        validate_overrides({variable: values[0]})        # reserved names and key syntax
+    pdk = _check_inputs(p, ss, until, constraint_files)
+    shutil.rmtree(p.build / "sweep", ignore_errors=True)
+    return [_run_step(sweep_project(p, variable, v), ss, until, constraint_files, sweep_dir(p, i), pdk, f"point{i}", True)
+            for i, v in enumerate(values)]
+
+
+def sweep_results(p: Project, variable: str, values: list[Any], until: str) -> dict[str, Any]:
+    """Per-point results of a finished sweep and the best passing point: for clock_mhz the fastest clock, for any other
+    variable the smallest die. A point passes when it reached `until` and met timing."""
+    points = []
+    for i, v in enumerate(values):
+        rd = sweep_dir(p, i) / "runs" / RUN_TAG
+        done = until in stages_completed(sweep_project(p, variable, v), rd)
+        pt: dict[str, Any] = {"value": v, "reached": done}
+        if done:
+            r = results(sweep_project(p, variable, v), rd)
+            t = r.get("timing") or {}
+            pt.update(timing_met=t.get("timing_met"), wns_ns=t.get("wns_ns"), whs_ns=t.get("whs_ns"),
+                      die_area_um2=r["area"].get("die_area_um2"), cell_area_um2=r["area"].get("cell_area_um2"),
+                      utilization_pct=r["area"].get("utilization_pct"), power_w=(r.get("power") or {}).get("total_w"))
+            sign = r.get("signoff", {}).get("manufacturability")
+            if sign:
+                pt["signoff"] = sign
+                if any(x != "Passed" for x in sign.values()):
+                    pt["signoff_failed"] = True
+        else:
+            err = (rd / "error.log")
+            pt["error"] = " ".join(_text(err).split())[:300] or "The run did not finish (see build/sweep/%d)." % i
+        pt["passes"] = bool(done and pt.get("timing_met") and not pt.get("signoff_failed"))
+        points.append(pt)
+    passing = [pt for pt in points if pt["passes"]]
+    if variable == "clock_mhz":
+        best = max(passing, key=lambda pt: pt["value"], default=None)
+        rule = "the highest clock_mhz that met timing"
+    else:
+        best = min(passing, key=lambda pt: pt["die_area_um2"] or float("inf"), default=None)
+        rule = "the smallest die that met timing"
+    return {"variable": variable, "points": points, "best": best, "best_is": rule,
+            "dir": p.rel(p.build / "sweep")}
+
+
+def stages_completed(p: Project, rd: Path | None = None) -> list[str]:
+    """Stages whose last step wrote its state: read from the run directory (`rd`, default the build's), so it is
+    right after a failure too."""
+    rd = rd or run_dir(p)
 
     def done(pattern: str) -> bool:
         return any((d / "state_out.json").is_file() for d in rd.glob(pattern))
@@ -548,9 +640,9 @@ def timing_failed_only(text: str) -> bool:
 
 
 # ---------------------------------------------------------------- results
-def read_metrics(p: Project) -> dict[str, Any] | None:
+def read_metrics(p: Project, rd: Path | None = None) -> dict[str, Any] | None:
     """final/metrics.json, or the metrics of the last step that finished when the flow stopped before the end."""
-    rd = run_dir(p)
+    rd = rd or run_dir(p)
     final = rd / "final" / "metrics.json"
     states = [final] + [d / "state_out.json" for d in sorted(rd.glob("[0-9]*"), reverse=True)]
     for f in states:
@@ -616,12 +708,12 @@ def parse_power_rpt(text: str) -> dict[str, float] | None:
     return {"internal_w": a, "switching_w": b, "leakage_w": c, "total_w": d}
 
 
-def _post_pnr_dir(p: Project) -> Path | None:
-    return next(iter(sorted(run_dir(p).glob("*-openroad-stapostpnr"))), None)
+def _post_pnr_dir(p: Project, rd: Path | None = None) -> Path | None:
+    return next(iter(sorted((rd or run_dir(p)).glob("*-openroad-stapostpnr"))), None)
 
 
-def read_power(p: Project) -> dict[str, Any] | None:
-    d = _post_pnr_dir(p)
+def read_power(p: Project, rd: Path | None = None) -> dict[str, Any] | None:
+    d = _post_pnr_dir(p, rd)
     if not d:
         return None
     corners = {}
@@ -656,37 +748,37 @@ def parse_signoff(m: dict[str, Any], manufacturability: dict[str, str] | None = 
     return out
 
 
-def _manufacturability(p: Project) -> dict[str, str] | None:
-    f = next(iter(run_dir(p).glob("*-misc-reportmanufacturability/manufacturability.rpt")), None)
+def _manufacturability(p: Project, rd: Path | None = None) -> dict[str, str] | None:
+    f = next(iter((rd or run_dir(p)).glob("*-misc-reportmanufacturability/manufacturability.rpt")), None)
     return parse_manufacturability(f.read_text(errors="replace")) if f else None
 
 
-def _clock_period(p: Project) -> float | None:
+def _clock_period(p: Project, rd: Path | None = None) -> float | None:
     try:
-        return json.loads((run_dir(p) / "resolved.json").read_text()).get("CLOCK_PERIOD")
+        return json.loads(((rd or run_dir(p)) / "resolved.json").read_text()).get("CLOCK_PERIOD")
     except (OSError, json.JSONDecodeError):
         return None
 
 
-def results(p: Project) -> dict[str, Any]:
-    """Headline numbers of the last build, shaped like the other toolchains' `results`: area, timing, power
-    (after `impl`) and signoff (DRC, LVS, antenna: after the full flow)."""
-    m = read_metrics(p)
+def results(p: Project, rd: Path | None = None) -> dict[str, Any]:
+    """Headline numbers of the last build (or of the run in `rd`), shaped like the other toolchains' `results`: area,
+    timing, power (after `impl`) and signoff (DRC, LVS, antenna: after the full flow)."""
+    m = read_metrics(p, rd)
     if not m:
         return {}
     out: dict[str, Any] = {"area": parse_area(m)}
-    if "impl" not in stages_completed(p):      # a flow that stopped earlier has only mid-flow estimates: no verdict
+    if "impl" not in stages_completed(p, rd):      # a flow that stopped earlier has only mid-flow estimates: no verdict
         return out
-    t = parse_timing(m, _clock_period(p))
+    t = parse_timing(m, _clock_period(p, rd))
     if t:
         if not p.cfg["clock_mhz"] and not p.constraint_files()[0] and not p.cfg["asic"].get("CLOCK_PERIOD"):
             t["note"] = ("No clock_mhz and no .sdc: LibreLane's default 10 ns clock on port clk was used. "
                          "Set clock_mhz in fpga.json (and CLOCK_PORT in `asic` if the clock is not named clk).")
         out["timing"] = t
-    power = read_power(p)
+    power = read_power(p, rd)
     if power:
         out["power"] = power
-    sign = parse_signoff(m, _manufacturability(p))
+    sign = parse_signoff(m, _manufacturability(p, rd))
     notes = []
     if not PDKS[parse_part(p.cfg["part"])].klayout_drc:
         notes.append(f"KLayout DRC has no rule deck for {p.cfg['part']} in LibreLane: DRC is Magic's only.")
@@ -704,6 +796,136 @@ def results(p: Project) -> dict[str, Any]:
     if sign:
         out["signoff"] = sign
     return out
+
+
+# ---------------------------------------------------------------- violation details
+MAX_RULES = 10
+MAX_BOXES = 5
+_MAGIC_SPLIT = "-" * 40
+_MAGIC_RULE_ID = re.compile(r"\(([^()]*)\)\s*$")
+_LVS_LINE = re.compile(r"do not match|[Mm]ismatch|no matching|not match|Property errors|pin lists .* altered|Failed pin matching|port errors|"
+                       r"Final result|Netlists match|Circuits match", re.I)
+
+
+def parse_magic_drc(text: str) -> list[dict[str, Any]]:
+    """Magic's drc report (header, then `----` / rule / `----` / one 'llx lly urx ury' line per violation, repeated):
+    [{rule, description, count, boxes_um: [[llx, lly, urx, ury], ...first MAX_BOXES]}], most violations first."""
+    rules: dict[str, dict[str, Any]] = {}
+    state, cur = "header", None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or "[INFO]" in line:
+            continue
+        if _MAGIC_SPLIT in line:
+            state = "data" if state == "rule" else "rule"
+            continue
+        if state == "rule":
+            m = _MAGIC_RULE_ID.search(line)
+            cur = rules.setdefault(line, {"rule": m[1] if m else line, "description": line, "count": 0, "boxes_um": []})
+        elif state == "data" and cur is not None:
+            try:
+                box = [float(x[:-2] if x.endswith("um") else x) for x in line.split()]
+            except ValueError:
+                continue
+            if len(box) == 4:
+                cur["count"] += 1
+                if len(cur["boxes_um"]) < MAX_BOXES:
+                    cur["boxes_um"].append(box)
+    return sorted(rules.values(), key=lambda r: -r["count"])
+
+
+def parse_antenna_rpt(text: str) -> list[dict[str, Any]]:
+    """OpenROAD's antenna report: one entry per VIOLATED check, worst partial/required ratio first."""
+    pats = {"net": r"\s*Net:\s*(\S+)", "pin": r"\s*Pin:\s*(\S+)", "layer": r"\s*Layer:\s*(\S+)",
+            "required": r"\s*Required ratio:\s+([\d.]+)", "partial": r"\s*Partial area ratio:\s+([\d.]+)"}
+    cur: dict[str, str] = {}
+    out = []
+    for line in text.splitlines():
+        for k, rx in pats.items():
+            m = re.match(rx, line)
+            if m:
+                cur[k] = m[1]
+        if "VIOLATED" in line and {"net", "required", "partial"} <= set(cur):
+            req, par = float(cur["required"]), float(cur["partial"])
+            out.append({"net": cur["net"], "pin": cur.get("pin"), "layer": cur.get("layer"), "required_ratio": req,
+                        "partial_ratio": par, "ratio": round(par / req, 2) if req else None})
+    return sorted(out, key=lambda v: -(v["ratio"] or 0))
+
+
+def parse_lvs_rpt(text: str) -> dict[str, Any]:
+    """Netgen's LVS report: its verdict line and the lines that say what differs."""
+    lines = [l.strip() for l in text.splitlines() if _LVS_LINE.search(l)]
+    verdict = next((l for l in reversed(lines) if l.startswith("Final result") or "match" in l.lower()), None)
+    matched = any("match uniquely" in l for l in lines) and not any(
+        "not match" in l or "port errors" in l or "mismatch" in l.lower() for l in lines)
+    return {"matched": matched, "verdict": verdict, "differences": [l for l in lines if l != verdict][:20]}
+
+
+HINTS = {
+    "drc": ["Look at where the boxes are: on the die edge or ring, the power grid (set PDN_* variables) or inside a macro.",
+            "Routing-density DRC usually goes away with a larger die or lower density: lower FP_CORE_UTIL or PL_TARGET_DENSITY_PCT.",
+            "Violations of a hard macro (SRAM, IP) are the macro's own: check that its GDS matches the PDK's."],
+    "antenna": ["Raise DRT_ANTENNA_REPAIR_ITERS (and GRT_ANTENNA_REPAIR_ITERS) so the router has more passes to fix them.",
+                "Set DIODE_ON_PORTS to 'in' or 'both' to put protection diodes on input ports, or enable RUN_HEURISTIC_DIODE_INSERTION."],
+    "lvs": ["The first differences below name what does not match: missing or extra devices and nets are usually unconnected "
+            "power pins or a macro without its SPICE view; pin lists that differ mean the top-level ports changed.",
+            "A black-boxed cell (a module the flow does not know) shows up as 'no matching' on one side."],
+    "routing": ["Detailed routing left DRC errors: lower FP_CORE_UTIL or PL_TARGET_DENSITY_PCT, or give the die more room."],
+}
+
+
+def violations(p: Project) -> dict[str, Any]:
+    """What is wrong with the last build's signoff, in detail: the DRC rules and where, the LVS differences, the antenna nets,
+    each with hints. Reads the reports of whatever ran (the flow may have stopped early); `clean` when nothing is wrong."""
+    rd = run_dir(p)
+    m = read_metrics(p)
+    if m is None:
+        raise ToolError(f"{p.rel(rd)} has no results. Run build first.")
+    out: dict[str, Any] = {}
+
+    def first(pattern: str) -> Path | None:
+        return next(iter(sorted(rd.glob(pattern))), None)
+
+    seen = []
+    magic = first("*-magic-drc/reports/drc.magic.rpt")
+    if magic:
+        seen.append("drc")
+        rules = parse_magic_drc(_text(magic))
+        if rules:
+            out["drc"] = {"tool": "magic", "count": sum(r["count"] for r in rules), "rules": rules[:MAX_RULES],
+                          "rules_omitted": max(0, len(rules) - MAX_RULES), "report": p.rel(magic), "hints": HINTS["drc"]}
+    kl = first("*-klayout-drc/reports/drc.klayout.json")
+    if kl:
+        seen.append("klayout_drc")
+        try:
+            counts = {k: v for k, v in json.loads(_text(kl)).items() if isinstance(v, (int, float)) and v}
+        except json.JSONDecodeError:
+            counts = {}
+        if counts:
+            out["klayout_drc"] = {"count": sum(counts.values()), "rules": dict(sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_RULES]),
+                                  "report": p.rel(kl), "hints": HINTS["drc"]}
+    lvs = first("*-netgen-lvs/reports/lvs.netgen.rpt")
+    if lvs:
+        seen.append("lvs")
+        parsed = parse_lvs_rpt(_text(lvs))
+        errs = {k: v for k, v in m.items() if k.startswith("design__lvs_") and v}
+        if not parsed["matched"] or errs:
+            out["lvs"] = {**parsed, "counts": errs, "report": p.rel(lvs), "hints": HINTS["lvs"]}
+    ant = first("*-openroad-checkantennas-1/reports/antenna.rpt") or first("*-openroad-checkantennas/reports/antenna.rpt")
+    if ant:
+        seen.append("antenna")
+        viol = parse_antenna_rpt(_text(ant))
+        if viol:
+            out["antenna"] = {"count": len(viol), "worst": viol[:MAX_RULES], "report": p.rel(ant), "hints": HINTS["antenna"]}
+    if m.get("route__drc_errors"):
+        out["routing"] = {"count": m["route__drc_errors"], "hints": HINTS["routing"]}
+    if not seen:
+        raise ToolError("No DRC, LVS or antenna report in the last build: run build(until='bitstream') (designs with SRAM "
+                        "macros skip DRC and LVS).")
+    res: dict[str, Any] = {"clean": not out, "checked": seen, **out}
+    if p.cfg["macros"]:
+        res["not_run"] = "DRC and LVS are not run for designs with macros."
+    return res
 
 
 # ---------------------------------------------------------------- get_report
@@ -738,6 +960,8 @@ def report(p: Project, kind: str, stage: str, delay_type: str, max_chars: int) -
     if m is None:
         raise ToolError(f"{p.rel(rd)} has no results. Run build first.")
     f: Path | None
+    if kind == "violations":
+        return {"ok": True, "kind": kind, "stage": stage, "parsed": violations(p)}
     if kind == "utilization":
         f = next(iter(rd.glob("*-yosys-synthesis/reports/stat.rpt")), None)
         parsed: Any = parse_stat(_text(f)) if stage == "synth" else parse_area(m)
@@ -773,7 +997,7 @@ def report(p: Project, kind: str, stage: str, delay_type: str, max_chars: int) -
             raise ToolError(f"{kind} is checked by the full flow: run build(until='bitstream').")
     else:
         raise ToolError("With toolchain asic get_report supports utilization (stage synth: cell counts; route: area), "
-                        "timing_summary, timing_paths (worst corner; delay_type 'min' for hold), power, drc, lvs and antenna.")
+                        "timing_summary, timing_paths (worst corner; delay_type 'min' for hold), power, drc, lvs, antenna and violations.")
     if not f or not f.is_file():
         raise ToolError(f"The {kind} report does not exist for this build; run build first.")
     text, truncated = parse.clip(f.read_text(errors="replace"), max_chars)

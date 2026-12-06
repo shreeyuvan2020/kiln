@@ -136,6 +136,11 @@ def test_real_flow_counter(env):
     assert any(a.endswith("/gds/top.gds") for a in b["artifacts"])
     assert tools.get_report("c", kind="timing_paths")["parsed"]["paths"][0]["met"] is True
     assert tools.get_report("c", kind="lvs")["ok"]
+    v = tools.get_report("c", kind="violations")["parsed"]
+    assert v["clean"] is True and {"drc", "lvs", "antenna"} <= set(v["checked"])                 # real reports of a clean run parse as clean
+    w = tools.shuttle_check("c", shuttle="chipignite/user_project_wrapper")                       # sky130A, but not Caravel's die or top
+    st = {c["check"]: c["status"] for c in w["checks"]}
+    assert not w["ready"] and st["pdk"] == "pass" and st["die_size"] == "fail" and st["top_module"] == "fail" and st["signoff"] == "pass"
 
     # a clock far beyond the process: the flow finishes, timing is flagged and the build is still ok
     tools.set_config("c", {"clock_mhz": 1000})
@@ -398,7 +403,216 @@ def test_real_gf180_flow_and_gate_level(env):
     for level in ("functional", "timing"):
         g = finished(tools.simulate("g", gate_level=level))
         assert g["ok"] and g["verdict"] == "pass", (level, g["output_tail"])
+    q = tools.shuttle_check("g", shuttle="wafer.space/0p5x0p5")                                   # a counter is a few hundred um across
+    assert q["ready"], q["checks"]
+    assert {c["check"]: c["status"] for c in q["checks"]}["pdk"] == "pass"
     tools.write_file("g", "tb/tb.v", TIMING_TB)                                                  # delays really applied, as for sky130
     assert finished(tools.simulate("g", gate_level="functional", pass_regex="EARLY", fail_regex="LATE"))["ok"]
     t = finished(tools.simulate("g", gate_level="timing", pass_regex="LATE", fail_regex="EARLY|SDF ERROR"))
     assert t["ok"] and t["verdict"] == "pass", t["output_tail"]
+
+
+# ------------------------------------------------------------------ violation details
+MAGIC_RPT = """top
+----------------------------------------
+Metal1 spacing < 0.14um (met1.2)
+----------------------------------------
+10.000um 20.000um 10.500um 20.300um
+11.000um 20.000um 11.400um 20.300um
+----------------------------------------
+Via must be enclosed (via.5a)
+----------------------------------------
+1.000um 2.000um 1.200um 2.200um
+----------------------------------------
+Rule without an id
+----------------------------------------
+5.0um 5.0um 6.0um 6.0um
+----------------------------------------
+"""
+ANTENNA_RPT = """  Pin: _1_/A
+  Net: net1
+  Layer: met2
+  Required ratio: 400.0
+  Partial area ratio: 500.0 (VIOLATED)
+  Pin: _2_/A
+  Net: net2
+  Layer: met5
+  Required ratio: 3091.96
+  Partial area ratio: 7298.29  VIOLATED
+  Pin: _3_/A
+  Net: net3
+  Layer: met1
+  Required ratio: 400.0
+  Partial area ratio: 100.0  (MET)
+"""
+LVS_BAD = """Number of devices: 60                      |Number of devices: 61                      *** MISMATCH ***
+Netlists do not match.
+Final result: Netlists do not match.
+"""
+
+
+def test_drc_violations_are_grouped_by_rule_with_locations():
+    rules = asic.parse_magic_drc(MAGIC_RPT)
+    assert [(r["rule"], r["count"]) for r in rules] == [("met1.2", 2), ("via.5a", 1), ("Rule without an id", 1)]   # most first
+    assert rules[0]["description"] == "Metal1 spacing < 0.14um (met1.2)"
+    assert rules[0]["boxes_um"] == [[10.0, 20.0, 10.5, 20.3], [11.0, 20.0, 11.4, 20.3]]
+    assert asic.parse_magic_drc("top\n----------------------------------------\n[INFO] COUNT: 0\n") == []
+    many = "top\n" + "-" * 40 + "\nrule (r.1)\n" + "-" * 40 + "\n" + "1um 1um 2um 2um\n" * 9
+    assert len(asic.parse_magic_drc(many)[0]["boxes_um"]) == asic.MAX_BOXES and asic.parse_magic_drc(many)[0]["count"] == 9
+
+
+def test_antenna_violations_are_worst_first_and_met_checks_are_skipped():
+    v = asic.parse_antenna_rpt(ANTENNA_RPT)
+    assert [x["net"] for x in v] == ["net2", "net1"] and v[0]["ratio"] == 2.36 and v[0]["layer"] == "met5" and v[0]["pin"] == "_2_/A"
+
+
+def test_lvs_verdict():
+    ok = asic.parse_lvs_rpt("Netlists match uniquely.\nCell pin lists are equivalent.\nFinal result: Circuits match uniquely.\n")
+    assert ok["matched"] and ok["verdict"] == "Final result: Circuits match uniquely."
+    assert asic.parse_lvs_rpt("Circuits match uniquely with port errors.\nFinal result: Circuits match uniquely with port errors.\n")["matched"] is False
+    bad = asic.parse_lvs_rpt(LVS_BAD)
+    assert bad["matched"] is False and bad["verdict"] == "Final result: Netlists do not match." and len(bad["differences"]) == 2
+
+
+def _fake_run(p, rd, metrics, stages=(), extra=None):
+    """A LibreLane run directory with just what kiln reads."""
+    done = {"rtl": "03-checker-linterrors", "synth": "09-checker-netlistassignstatements", "impl": "55-openroad-stapostpnr",
+            "bitstream": "76-misc-reportmanufacturability"}
+    for st in stages:
+        (rd / done[st]).mkdir(parents=True, exist_ok=True)
+        (rd / done[st] / "state_out.json").write_text("{}")
+    (rd / "final").mkdir(parents=True, exist_ok=True)
+    (rd / "final" / "metrics.json").write_text(json.dumps(metrics))
+    for rel, text in (extra or {}).items():
+        (rd / rel).parent.mkdir(parents=True, exist_ok=True)
+        (rd / rel).write_text(text)
+
+
+def test_violations_report_collects_rules_nets_and_hints(env):
+    tools.project_init("a", toolchain="asic", template="counter")
+    p = config.Project.load("a")
+    clean = {**METRICS, "antenna__violating__nets": 0}
+    _fake_run(p, asic.run_dir(p), clean, ("rtl", "synth", "impl", "bitstream"), {
+        "63-magic-drc/reports/drc.magic.rpt": "top\n" + "-" * 40 + "\n[INFO] COUNT: 0\n",
+        "46-openroad-checkantennas-1/reports/antenna.rpt": "[INFO ANT-0002] Found 0 net violations.\n"})
+    assert asic.violations(p) == {"clean": True, "checked": ["drc", "antenna"]}
+    shutil.rmtree(asic.run_dir(p))
+    bad = {**METRICS, "route__drc_errors": 3, "design__lvs_net_difference__count": 2}
+    _fake_run(p, asic.run_dir(p), bad, ("rtl", "synth", "impl", "bitstream"), {
+        "63-magic-drc/reports/drc.magic.rpt": MAGIC_RPT, "46-openroad-checkantennas-1/reports/antenna.rpt": ANTENNA_RPT,
+        "70-netgen-lvs/reports/lvs.netgen.rpt": LVS_BAD})
+    v = asic.violations(p)
+    assert v["clean"] is False and v["drc"]["count"] == 4 and v["drc"]["rules"][0]["rule"] == "met1.2" and "FP_CORE_UTIL" in " ".join(v["drc"]["hints"])
+    assert v["antenna"]["count"] == 2 and "DRT_ANTENNA_REPAIR_ITERS" in " ".join(v["antenna"]["hints"])
+    assert v["lvs"]["matched"] is False and v["lvs"]["counts"] == {"design__lvs_net_difference__count": 2}
+    assert v["routing"]["count"] == 3
+    assert tools.get_report("a", kind="violations")["parsed"]["clean"] is False
+    shutil.rmtree(asic.run_dir(p))
+    _fake_run(p, asic.run_dir(p), clean, ("rtl",))                                         # no signoff report at all
+    assert "run build" in tools.get_report("a", kind="violations")["error"]
+
+
+# ------------------------------------------------------------------ sweeps
+def test_sweep_input_rules(env, monkeypatch):
+    monkeypatch.setattr(asic, "_prefix", lambda: [])                                         # no LibreLane needed to build the command lines
+    tools.project_init("a", toolchain="asic", template="counter")
+    p = config.Project.load("a")
+    ss = p.design_files()
+    for variable, values, until in (("clock_mhz", [], "impl"), ("clock_mhz", list(range(1, 10)), "impl"), ("clock_mhz", [50, "x"], "impl"),
+                                    ("clock_mhz", [50], "synth"), ("lower", [1], "impl"), ("DESIGN_NAME", [1], "impl"),
+                                    ("clock_mhz", [float("nan")], "impl"), ("clock_mhz", [True], "impl")):
+        with pytest.raises(tools.ToolError):
+            asic.sweep_steps(p, ss, until, [], variable, values)
+    with pytest.raises(tools.ToolError):                                                     # a value the config rejects
+        asic.sweep_steps(p, ss, "impl", [], "clock_mhz", [-5])
+    steps = asic.sweep_steps(p, ss, "impl", [], "FP_CORE_UTIL", [30, 40])
+    assert [s.name for s in steps] == ["point0", "point1"] and all(s.ignore_failure for s in steps)
+    assert json.loads((asic.sweep_dir(p, 1) / "config.json").read_text())["FP_CORE_UTIL"] == 40
+    assert json.loads((asic.sweep_dir(p, 0) / "config.json").read_text())["FP_CORE_UTIL"] == 30
+    assert config.Project.load("a").cfg["asic"] == {"FP_CORE_UTIL": 30}                      # the project itself is untouched
+    assert tools.sweep("a", values=[1], until="rtl")["ok"] is False
+
+
+def test_sweep_picks_the_best_passing_point(env):
+    tools.project_init("a", toolchain="asic", template="counter")
+    p = config.Project.load("a")
+    full = ("rtl", "synth", "impl")
+    fail = {**METRICS, "timing__setup_vio__count": 5}
+    for i, (m, stages) in enumerate([(METRICS, full), (METRICS, full), (fail, full)]):
+        _fake_run(p, asic.sweep_dir(p, i) / "runs" / "run", m, stages)
+    r = asic.sweep_results(p, "clock_mhz", [50, 100, 200], "impl")
+    assert [pt["passes"] for pt in r["points"]] == [True, True, False]
+    assert r["best"]["value"] == 100                                                           # the fastest clock that passed, not the largest value
+    # other variables: the smallest die that met timing; a smaller die that failed timing or never finished does not count
+    for i, (m, stages) in enumerate([({**METRICS, "design__die__area": 3000}, full), ({**METRICS, "design__die__area": 1900}, full),
+                                     ({**fail, "design__die__area": 1000}, full), (METRICS, ())]):
+        shutil.rmtree(asic.sweep_dir(p, i), ignore_errors=True)
+        rd = asic.sweep_dir(p, i) / "runs" / "run"
+        _fake_run(p, rd, m, stages) if stages else rd.mkdir(parents=True)
+    (asic.sweep_dir(p, 3) / "runs" / "run" / "error.log").write_text("[DPL-0036] Detailed placement failed.\n")
+    r = asic.sweep_results(p, "FP_CORE_UTIL", [30, 40, 50, 95], "impl")
+    assert r["best"]["value"] == 40 and r["best"]["die_area_um2"] == 1900
+    assert [pt["reached"] for pt in r["points"]] == [True, True, True, False] and "DPL-0036" in r["points"][3]["error"]
+    assert asic.sweep_results(p, "clock_mhz", [], "impl")["best"] is None
+
+
+# ------------------------------------------------------------------ shuttle slots
+def test_shuttle_check_against_a_slot(env):
+    from kiln import shuttle
+
+    tools.project_init("g", part="gf180mcuD", toolchain="asic", template="counter")
+    p = config.Project.load("g")
+    ok = {"antenna": "Passed", "lvs": "Passed", "drc": "Passed"}
+    full = ["rtl", "synth", "impl", "bitstream"]
+
+    def run(name, bbox, **kw):
+        args = {"metrics": {"design__die__bbox": bbox}, "stages": full, "manufacturability": ok, "timing_met": True, "has_gds": True}
+        args.update(kw)
+        r = shuttle.check(p, name, **args)
+        return r, {c["check"]: c for c in r["checks"]}
+
+    r, c = run("wafer.space/0p5x0p5", "0.0 0.0 1000.0 1600.0")                              # inside the 1050 x 1650 core
+    assert r["ready"] and c["die_size"]["status"] == "pass" and "core" in c["die_size"]["detail"]
+    assert c["pad_ring_and_seal_ring"]["status"] == "not_checked"                            # never claimed as passed
+    r, c = run("wafer.space/0p5x0p5", "0.0 0.0 1100.0 1600.0")                              # 50 um too wide
+    assert not r["ready"] and c["die_size"]["status"] == "fail" and "DIE_AREA" in c["die_size"]["detail"]
+    r, c = run("wafer.space/0p5x0p5", "0.0 0.0 1940.0 2530.0")
+    assert r["ready"] and "whole slot" in c["die_size"]["detail"]
+    r, c = run("wafer.space/1x1", "0.0 0.0 1000.0 1000.0", manufacturability={**ok, "lvs": "Failed"})
+    assert not r["ready"] and c["signoff"]["status"] == "fail"
+    r, c = run("wafer.space/1x1", "0.0 0.0 1000.0 1000.0", stages=["rtl", "synth"], has_gds=False, timing_met=False)
+    assert {"flow", "gds", "timing"} <= {k for k, v in c.items() if v["status"] == "fail"}
+    assert run("wafer.space/1x1", "0.0 0.0 1000.0 1000.0", timing_met=None)[1]["timing"]["status"] == "warn"
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0")                  # sky130A slot, gf180 project
+    assert c["pdk"]["status"] == "fail" and c["top_module"]["status"] == "fail" and c["die_size"]["status"] == "pass"
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 1000.0 1000.0")
+    assert c["die_size"]["status"] == "fail"                                                 # a fixed die must match exactly
+    with pytest.raises(tools.ToolError):
+        shuttle.slot("nope")
+    assert shuttle.core_config("wafer.space/0p5x0p5") == {"FP_SIZING": "absolute", "DIE_AREA": [0, 0, 1050, 1650]}
+    assert shuttle.SLOTS["wafer.space/1x1"].core_mm2 == 12.93 and shuttle.SLOTS["wafer.space/0p5x0p5"].core_mm2 == 1.73
+
+
+def test_shuttle_tool_inputs(env):
+    tools.project_init("a", toolchain="asic", template="counter")
+    assert "wafer.space/1x1" in tools.shuttle_check("a")["shuttles"]
+    assert "no asic build" in tools.shuttle_check("a", shuttle="wafer.space/1x1")["error"]
+    assert tools.list_parts(toolchain="asic")["shuttles"]["chipignite/user_project_wrapper"]["top_module"] == "user_project_wrapper"
+    tools.project_init("v", template="counter")
+    assert "toolchain asic" in tools.shuttle_check("v", shuttle="wafer.space/1x1")["error"]
+    assert "toolchain asic" in tools.sweep("v", values=[1])["error"]
+
+
+@needs_librelane
+def test_real_sweeps(env):
+    assert tools.project_init("w", toolchain="asic", template="counter")["ok"]
+    r = finished(tools.sweep("w", variable="clock_mhz", values=[100, 1000]))
+    assert r["ok"], r
+    by = {pt["value"]: pt for pt in r["points"]}
+    assert by[100]["passes"] and by[1000]["reached"] and by[1000]["timing_met"] is False and not by[1000]["passes"]   # 1 GHz: finishes, misses timing
+    assert by[100]["wns_ns"] > 0 > by[1000]["wns_ns"] and r["best"]["value"] == 100
+    assert not (env / "w" / "build" / "librelane").exists()                                       # the normal build directory is untouched
+    r = finished(tools.sweep("w", variable="FP_CORE_UTIL", values=[30, 95]))                     # 95 % cannot be placed
+    assert r["ok"], r                                                                             # a failing point is not a failed sweep
+    assert r["points"][0]["passes"] and not r["points"][1]["passes"] and r["best"]["value"] == 30
+    assert r["points"][1]["reached"] is False and "PDN-0185" in r["points"][1]["error"]          # the error of the run that failed

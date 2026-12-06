@@ -333,7 +333,7 @@ def test_vivado_only_leaves_out_model_tools(monkeypatch):
     from kiln.server import create_server
 
     vivado = set(tools.TOOLS) - set(tools.MODEL_TOOLS)
-    assert len(vivado) == 17 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
+    assert len(vivado) == 19 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
     assert set(tools.active_tools(vivado_only=True)) == vivado
     assert set(tools.active_tools()) == set(tools.TOOLS)            # the dev install has the extras
 

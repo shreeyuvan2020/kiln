@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import asic, oss, parse, scripts, vivado
+from . import shuttle as slots
 from .config import (
     BUILD_DIR, CONFIG_NAME, DEFAULTS, IDENT, SIM_TIME, TOOLCHAINS, Project, ToolError, inside,
     env, resolve_project_dir, tcl_safe, validate, workspace_root,
@@ -228,7 +229,7 @@ def list_parts(pattern: str = "xc7a35t*", limit: int = 50, toolchain: str = "viv
     (for 'asic' the part is the PDK: "sky130A" or "gf180mcuD").
     """
     if _toolchain(toolchain) == "asic":
-        return {"ok": True, **asic.devices()}
+        return {"ok": True, **asic.devices(), "shuttles": slots.describe()}
     if toolchain != "vivado":
         return {"ok": True, **oss.devices(toolchain)}
     if not re.fullmatch(r"[A-Za-z0-9_\-*?]+", pattern):
@@ -653,7 +654,8 @@ def get_report(
     n: number of paths / nets. Reports the build already produced are returned instantly;
     others are generated from the checkpoint (set regenerate=true after changing n or delay_type).
     With toolchain asic: utilization (stage synth: cell counts; route: area), timing_summary, timing_paths
-    (worst corner; delay_type 'min' for hold), power, drc, lvs, antenna, read from the last build's run directory.
+    (worst corner; delay_type 'min' for hold), power, drc, lvs, antenna, and violations (what is wrong with DRC / LVS / antenna:
+    rules, where, hints), read from the last build's run directory.
     """
     p = Project.load(project)
     if stage not in ("synth", "route"):
@@ -762,6 +764,56 @@ def program_device(project: str = "", bitstream: str = "", device_index: int = 0
     return _launch(p, "program", steps, finalize, 300, 120)
 
 
+@tool
+def sweep(project: str = "", variable: str = "clock_mhz", values: list[float] | None = None, until: str = "impl",
+          timeout_seconds: float = 7200, wait_seconds: float = DEFAULT_WAIT) -> dict:
+    """asic toolchain: run the flow once per value of `variable` and report each point and the best one.
+
+    `variable` is 'clock_mhz' or a LibreLane variable such as 'FP_CORE_UTIL' or 'PL_TARGET_DENSITY_PCT' (set for the
+    run in the `asic` object); `values` are 1 to 8 numbers; `until` is 'impl' or 'bitstream'. The runs go one after
+    the other in build/sweep/<i>/ (the normal build/ is untouched); a point that fails to place or route is reported,
+    not fatal. `best` is the highest clock_mhz that met timing, or for other variables the smallest die that did.
+    """
+    p = Project.load(project)
+    if p.cfg["toolchain"] != "asic":
+        raise ToolError("sweep needs toolchain asic.")
+    vals = list(values or [])
+    steps = asic.sweep_steps(p, p.design_files(), until, p.constraint_files()[0], variable, vals)
+
+    def finalize(job: Job) -> dict:
+        res: dict[str, Any] = {"ok": job.status == "succeeded", "job_id": job.id, "status": job.status,
+                               "elapsed_seconds": job.elapsed, "log": p.rel(job.log_path)}
+        if job.status == "timeout":
+            res["error"] = "Timed out and was killed. Raise timeout_seconds or sweep fewer values."
+        res.update(asic.sweep_results(p, variable, vals, until))
+        return res
+
+    return _launch(p, "sweep", steps, finalize, timeout_seconds, wait_seconds)
+
+
+@tool
+def shuttle_check(project: str = "", shuttle: str = "") -> dict:
+    """asic toolchain: check the last build against a shuttle slot (die size, top module, PDK, signoff, timing).
+
+    `shuttle`: 'wafer.space/1x1', 'wafer.space/0p5x1', 'wafer.space/1x0p5', 'wafer.space/0p5x0p5' (GF180, part
+    gf180mcuD) or 'chipignite/user_project_wrapper' (Caravel on sky130A). Empty lists the slots. `ready` is true when no
+    check fails; the pad ring and seal ring are not checked (the result says what to do about them: the shuttle's
+    template and precheck do that). Size the die to a slot with the `asic` variables FP_SIZING and DIE_AREA.
+    """
+    if not shuttle:
+        return {"ok": True, "shuttles": slots.describe()}
+    p = Project.load(project)
+    if p.cfg["toolchain"] != "asic":
+        raise ToolError("shuttle_check needs toolchain asic.")
+    m = asic.read_metrics(p)
+    if m is None:
+        raise ToolError("The project has no asic build: run build(until='bitstream') first.")
+    stages = asic.stages_completed(p)
+    t = asic.parse_timing(m) if "impl" in stages else None
+    has_gds = any((asic.run_dir(p) / "final").glob("*gds/*.gds"))
+    return slots.check(p, shuttle, m, stages, asic._manufacturability(p), t["timing_met"] if t else None, has_gds)
+
+
 # -------------------------------------------------------------------- models
 def _model_path(model: str) -> Path:
     ws = workspace_root()
@@ -772,7 +824,8 @@ def _model_path(model: str) -> Path:
 
 
 @tool
-def gguf_inspect(model: str, board: str = "kv260", ddr_gbps: float = 0, ddr_gb: float = 0, onchip_mb: float = 0) -> dict:
+def gguf_inspect(model: str, board: str = "kv260", ddr_gbps: float = 0, ddr_gb: float = 0, onchip_mb: float = 0,
+                 chip: str = "", die_mm2: float = 0, sram_fraction: float = 0.6) -> dict:
     """Describe a GGUF model for hardware design: architecture, hyperparameters (layers, dims, heads,
     KV heads, RoPE), tensor shapes and quantization types, bytes read per generated token, and how it
     fits `board` ('kv260', 'pynq_z2', or '' to skip): on-chip vs DDR, and a tokens/s ceiling.
@@ -780,9 +833,20 @@ def gguf_inspect(model: str, board: str = "kv260", ddr_gbps: float = 0, ddr_gb: 
     `model` is a .gguf path relative to the workspace. Shapes are GGUF order [in_features, out_features].
     For any other board, give its memory: `ddr_gbps` (peak DDR bandwidth, GB/s), `ddr_gb` (DDR size) and
     `onchip_mb` (BRAM/URAM/LUTRAM usable for weights); `board` is then ignored. Use ddr_gb=0 for no DDR.
+
+    For a custom chip: `chip` is an open PDK ('sky130A', 'gf180mcuD', with `die_mm2`, the area available to the design)
+    or a shuttle slot ('wafer.space/1x1', ...; `die_mm2` defaults to its core). The result's `chip` entry says whether the
+    weights fit in on-chip SRAM (`sram_fraction` of the die), how much die they need, the MAC units the rest of the die
+    holds and tokens/s from compute and from external memory (`ddr_gbps`, default 0.2). Rough planning figures.
     """
     from . import gguf_model
 
+    if chip:
+        if not 0 <= ddr_gbps <= 1000:
+            raise ToolError("ddr_gbps must be 0..1000.")
+        s = gguf_model.open_model(_model_path(model)).summary("")
+        s["chip"] = gguf_model.chip_fit(chip, die_mm2, sram_fraction, ddr_gbps or 0.2, s)
+        return s
     if ddr_gbps or ddr_gb or onchip_mb:
         if min(ddr_gbps, ddr_gb, onchip_mb) < 0 or not (ddr_gbps and ddr_gb or onchip_mb):
             raise ToolError("Custom board: give ddr_gbps and ddr_gb (and/or onchip_mb), all positive.")

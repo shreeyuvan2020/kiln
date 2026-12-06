@@ -22,6 +22,7 @@ class Step:
     name: str
     argv: list[str]
     cwd: Path
+    ignore_failure: bool = False    # a non-zero exit does not stop the job (a sweep goes on to its next point)
 
 
 @dataclass
@@ -122,7 +123,7 @@ class JobManager:
                     if job.cancel_requested:
                         final = "cancelled"
                         break
-                    if rc != 0:
+                    if rc != 0 and not step.ignore_failure:
                         final = "failed"
                         break
         finally:

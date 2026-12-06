@@ -2,7 +2,7 @@
 
 Lets an LLM agent design hardware through **MCP** or a plain **CLI**: FPGAs with **AMD Vivado** or the open-source
 yosys + nextpnr flows (**Lattice ECP5**, **iCE40**, **Gowin**), and ASICs (RTL to GDSII on sky130A or gf180mcuD) with
-[LibreLane](https://librelane.readthedocs.io). 17 tools, plus 3 optional ones for building hardware around a GGUF model.
+[LibreLane](https://librelane.readthedocs.io). 19 tools, plus 3 optional ones for building hardware around a GGUF model.
 
 The agent never writes Tcl or parses 50 KB logs. It writes RTL, calls `simulate` / `build`, and gets back small JSON:
 errors (file and line), utilization, timing (WNS, `timing_met`), power, artifacts.
@@ -94,7 +94,17 @@ the server from a shell where `librelane` is on `PATH`. The first build with a P
 - `results`: `area`, `timing` (`wns_ns` worst setup slack and `whs_ns` worst hold slack over all corners, positive is
   met; per-corner rows; `timing_met`), `power`, and `signoff` (DRC, LVS, antenna, slew / cap / fanout, Passed / Failed).
   Timing violations are not build errors. If detailed placement fails on a tiny design, lower `FP_CORE_UTIL`.
-- `get_report`: `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`.
+- `get_report`: `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`, and `violations`: what is
+  wrong with DRC / LVS / antenna in detail (Magic rules with counts and locations, worst antenna nets, LVS differences,
+  routing DRC) with hints such as which variable to change. `{"clean": true}` when nothing is.
+- `sweep(variable, values)` runs the flow once per value of `clock_mhz` or any LibreLane variable (`FP_CORE_UTIL`, ...)
+  and returns each point with timing, area and power and the best one: the highest `clock_mhz` that met timing, or the
+  smallest die that did. Up to 8 points, one after another in `build/sweep/<i>/`; a point that cannot be placed is reported,
+  not fatal.
+- `shuttle_check(shuttle)` checks the last build against a shuttle slot: `wafer.space/1x1`, `0p5x1`, `1x0p5`, `0p5x0p5`
+  (gf180mcuD) or `chipignite/user_project_wrapper` (Caravel, sky130A): PDK, die size against the slot's core, top module name,
+  full flow, DRC / LVS / antenna, timing. It never passes the pad ring and seal ring (those come from the shuttle's template
+  and `precheck`): the result says so. Size a die to a slot with `asic` `{"FP_SIZING": "absolute", "DIE_AREA": [0, 0, w, h]}`.
 - `simulate(gate_level="functional" | "timing")` runs the routed netlist with the PDK's cell models and your testbench
   (zero delay, or with the SDF of `sdf_corner`, default the PDK's `nom_tt` corner, annotated on the DUT; Icarus applies
   the delays but not setup / hold checks, which STA covers). Run `build(until="impl")` first.
@@ -132,7 +142,11 @@ With the `models` extra, an agent can design hardware that runs a `.gguf` model;
 facts and a golden reference. Any Vivado device works; the Kria KV260 is the reference board.
 
 - `gguf_inspect`: architecture, tensor shapes and quantization, bytes read per token, fit on `kv260` / `pynq_z2` or a
-  board you describe (`ddr_gbps`, `ddr_gb`, `onchip_mb`), tokens/s ceiling from DDR bandwidth.
+  board you describe (`ddr_gbps`, `ddr_gb`, `onchip_mb`), tokens/s ceiling from DDR bandwidth. For a custom chip, give
+  `chip` (`sky130A` / `gf180mcuD` with `die_mm2`, or a shuttle slot such as `wafer.space/1x1`): whether the weights fit in
+  on-chip SRAM, the die they need, the MAC units the rest of the die holds, and tokens/s from compute and from external
+  memory (`ddr_gbps`, default 0.2). Planning figures from kiln's own measurements (SRAM density of the PDK's macros, die area and
+  clock of an unpipelined 8x8 MAC), stated in the result.
 - `make_test_vectors`: a NumPy forward pass with llama.cpp's math writes every intermediate stage (`embd`,
   `L<i>.attn_norm`, `q_rope`, `act`, `logits`, ...) for every position to `<project>/vectors/` as `.npy` and
   `$readmemh`-ready `.hex` (float32 bit patterns).
