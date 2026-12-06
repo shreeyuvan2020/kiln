@@ -1,0 +1,9 @@
+{
+ "id": "t06_wrong_clock_name",
+ "tier": "repair",
+ "title": "Clock port not called clk: report real timing, not 'no paths'",
+ "flow": true,
+ "timeout_s": 1800,
+ "top": "accum8",
+ "clock_mhz": 100
+}

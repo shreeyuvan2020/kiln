@@ -1,0 +1,9 @@
+{
+ "id": "t09_int8_dot4",
+ "tier": "llm",
+ "title": "Pipelined int8 dot product, verified on real Q8_0 data, closing 50 MHz",
+ "flow": true,
+ "timeout_s": 2400,
+ "top": "int8_dot4",
+ "clock_mhz": 50
+}

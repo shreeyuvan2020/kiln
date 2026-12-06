@@ -1,0 +1,9 @@
+{
+ "id": "t08_min_die",
+ "tier": "optimization",
+ "title": "Pick the highest core utilisation that still places, routes and signs off",
+ "flow": true,
+ "timeout_s": 3600,
+ "top": "mac8",
+ "clock_mhz": 50
+}

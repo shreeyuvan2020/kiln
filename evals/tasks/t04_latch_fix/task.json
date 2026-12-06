@@ -1,0 +1,8 @@
+{
+ "id": "t04_latch_fix",
+ "tier": "repair",
+ "title": "Remove an inferred latch from a decoder",
+ "flow": true,
+ "timeout_s": 900,
+ "top": "cmd_decode"
+}

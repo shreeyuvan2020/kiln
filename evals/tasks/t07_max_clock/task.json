@@ -1,0 +1,9 @@
+{
+ "id": "t07_max_clock",
+ "tier": "optimization",
+ "title": "Find the fastest clock a MAC closes timing at (and say its slack)",
+ "flow": true,
+ "timeout_s": 3600,
+ "top": "mac8",
+ "clock_mhz": 50
+}

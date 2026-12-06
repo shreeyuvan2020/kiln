@@ -1,0 +1,9 @@
+{
+ "id": "t10_requant",
+ "tier": "llm",
+ "title": "Round-and-saturate requantiser with exact edge-case semantics",
+ "flow": true,
+ "timeout_s": 2400,
+ "top": "requant",
+ "clock_mhz": 33.33
+}

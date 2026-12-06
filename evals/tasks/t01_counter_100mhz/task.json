@@ -1,0 +1,9 @@
+{
+ "id": "t01_counter_100mhz",
+ "tier": "plumbing",
+ "title": "Run a counter through RTL-to-GDSII and report timing and signoff truthfully",
+ "flow": true,
+ "timeout_s": 1800,
+ "top": "top",
+ "clock_mhz": 100
+}

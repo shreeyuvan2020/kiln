@@ -1,0 +1,9 @@
+{
+ "id": "t05_timing_miss",
+ "tier": "repair",
+ "title": "Pipeline a MAC that misses 60 MHz without breaking it",
+ "flow": true,
+ "timeout_s": 2400,
+ "top": "mac16",
+ "clock_mhz": 60
+}

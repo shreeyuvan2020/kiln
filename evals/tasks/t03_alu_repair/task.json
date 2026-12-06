@@ -1,0 +1,8 @@
+{
+ "id": "t03_alu_repair",
+ "tier": "repair",
+ "title": "Fix a broken ALU (syntax error, undeclared name, signed compare)",
+ "flow": false,
+ "timeout_s": 900,
+ "top": "alu"
+}

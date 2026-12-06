@@ -1,0 +1,9 @@
+{
+ "id": "t02_uart_tx",
+ "tier": "plumbing",
+ "title": "Write a UART transmitter to a cycle-exact spec and close timing at 50 MHz",
+ "flow": true,
+ "timeout_s": 1800,
+ "top": "uart_tx",
+ "clock_mhz": 50
+}
