@@ -1,0 +1,9 @@
+{
+ "id": "t15_dot8_80mhz",
+ "tier": "optimization",
+ "title": "Re-time an 8-wide int8 dot product to meet 80 MHz at fixed latency",
+ "flow": true,
+ "timeout_s": 3000,
+ "top": "int8_dot8",
+ "clock_mhz": 80
+}

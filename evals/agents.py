@@ -7,12 +7,32 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import time
 from pathlib import Path
+
+
+MAX_WAIT_S = 6 * 3600
+
+
+def rate_limit_wait(stdout: str) -> float | None:
+    """Seconds to wait if the agent's output says it hit a usage limit before doing anything ("resets 6:50am (UTC)"), else None."""
+    if "rate_limit_error" not in stdout or '"num_turns":0' not in stdout.replace(" ", ""):
+        return None
+    m = re.search(r"resets (\d+)(?::(\d+))?\s*([ap]m)", stdout)
+    if not m:
+        return 900.0
+    h, mi = int(m[1]) % 12 + (12 if m[3] == "pm" else 0), int(m[2] or 0)
+    now = dt.datetime.now(dt.timezone.utc)
+    t = now.replace(hour=h, minute=mi, second=30, microsecond=0)
+    if t <= now:
+        t += dt.timedelta(days=1)
+    return min((t - now).total_seconds(), 6 * 3600)
 
 
 def oracle(ws: Path, task: Path, prompt: str, condition: str, timeout: float) -> dict:
@@ -37,15 +57,30 @@ def command(template: str):
         if condition == "kiln":
             env["KILN_WORKSPACE"] = str(ws)
         t0 = time.time()
-        try:
-            r = subprocess.run(["bash", "-c", cmd], cwd=ws, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-            out = {"exit": r.returncode}
-            (ws / "agent.stdout.txt").write_text(r.stdout)
-            (ws / "agent.stderr.txt").write_text(r.stderr)
-        except subprocess.TimeoutExpired as e:
-            out = {"exit": None, "timed_out": True}
-            (ws / "agent.stdout.txt").write_text((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
-        out["agent_seconds"] = round(time.time() - t0, 1)
+        waited = 0.0
+        while True:
+            t1 = time.time()
+            try:
+                r = subprocess.run(["bash", "-c", cmd], cwd=ws, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                out = {"exit": r.returncode}
+                (ws / "agent.stdout.txt").write_text(r.stdout)
+                (ws / "agent.stderr.txt").write_text(r.stderr)
+            except subprocess.TimeoutExpired as e:
+                out = {"exit": None, "timed_out": True}
+                (ws / "agent.stdout.txt").write_text((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
+                break
+            wait = rate_limit_wait(r.stdout)
+            if wait is None:
+                break
+            # The agent never started (the account's usage limit): not an agent failure. Wait for the reset and run it again; give up
+            # after MAX_WAIT_S and mark the run invalid so that it is neither graded nor counted.
+            if waited + wait > MAX_WAIT_S:
+                out["invalid"] = "rate limited"
+                break
+            print(f"  rate limited, waiting {wait / 60:.0f} min: {ws.name}", flush=True)
+            time.sleep(wait)
+            waited += time.time() - t1
+        out["agent_seconds"] = round(time.time() - t0 - waited, 1)
         return out
 
     return run

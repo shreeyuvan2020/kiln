@@ -69,14 +69,14 @@ def simulate(files: list[Path], tb: list[Path], top: str = "tb", timeout: float 
 
 
 def flow(files: list[Path], top: str, clock_ns: float, clock_port: str = "clk", extra: dict[str, Any] | None = None,
-         to: str | None = None, timeout: float = 1500, keep: Path | None = None) -> dict[str, Any]:
+         to: str | None = None, timeout: float = 1500, keep: Path | None = None, pdk: str = PDK) -> dict[str, Any]:
     """Run LibreLane on `files`; returns {"ok", "metrics" (raw final/metrics.json or the last step's), "log"}."""
     with tempfile.TemporaryDirectory() as d:
         w = Path(d)
         cfg = {"DESIGN_NAME": top, "VERILOG_FILES": [str(f) for f in files], "CLOCK_PORT": clock_port,
                "CLOCK_PERIOD": clock_ns, **STD, **(extra or {})}
         (w / "config.json").write_text(json.dumps(cfg))
-        argv = ["librelane", "config.json", "--pdk", PDK, "--run-tag", "g", "--overwrite", "--hide-progress-bar", "--log-level", "VERBOSE"]
+        argv = ["librelane", "config.json", "--pdk", pdk, "--run-tag", "g", "--overwrite", "--hide-progress-bar", "--log-level", "VERBOSE"]
         if to:
             argv += ["--to", to]
         r = run_in_env(argv, w, timeout)
@@ -123,3 +123,53 @@ def close(claim: Any, truth: float, abs_tol: float, rel: float = 0.1) -> bool:
 
 def verdict(checks: dict[str, bool], detail: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"passed": all(checks.values()), "checks": checks, "detail": detail or {}}
+
+
+def pdk_dir(pdk: str = PDK) -> Path | None:
+    root = Path(os.environ.get("PDK_ROOT") or "~/.ciel").expanduser()
+    return next(iter(sorted(t.parent for t in root.glob(f"**/{pdk}/libs.tech"))), None) if root.is_dir() else None
+
+
+def sram_extra(work: Path, name: str, inst: str, x: float, y: float, die: tuple[float, float]) -> dict[str, Any]:
+    """LibreLane variables that place one OpenRAM macro of sky130A at (x, y) in a die of `die` um (the way the flow has to be told
+    about a macro). The macro's .lib is copied to `work` with its 0.04 ns max_transition relaxed to 0.5: the OpenRAM libs declare a
+    limit the macro itself violates, and the flow would fail its slew check on it. Magic/KLayout DRC and LVS are off: Magic cannot
+    read OpenRAM's GDS."""
+    import re
+    d = pdk_dir() / "libs.ref" / "sky130_sram_macros"
+    lib = work / f"{name}.lib"
+    lib.write_text(re.sub(r"(max_transition\s*:\s*)0\.04(\s*;)", r"\g<1>0.5\g<2>", (d / "lib" / f"{name}_TT_1p8V_25C.lib").read_text()))
+    macro = {"instances": {inst: {"location": [x, y], "orientation": "N"}}, "gds": [str(d / "gds" / f"{name}.gds")],
+             "lef": [str(d / "lef" / f"{name}.lef")], "vh": [str(d / "verilog" / f"{name}.v")],
+             "spice": [str(d / "spice" / f"{name}.spice")], "lib": {"*": [str(lib)]}}
+    return {"MACROS": {name: macro}, "FP_SIZING": "absolute", "DIE_AREA": [0, 0, die[0], die[1]],
+            "PDN_MACRO_CONNECTIONS": [f"{inst} VPWR VGND vccd1 vssd1"], "RUN_MAGIC_STREAMOUT": False, "RUN_MAGIC_WRITE_LEF": False,
+            "RUN_MAGIC_DRC": False, "RUN_KLAYOUT_DRC": False, "RUN_KLAYOUT_XOR": False, "RUN_LVS": False}
+
+
+def sram_model(name: str, dest: Path) -> Path:
+    """The macro's behavioural model, with `mem` declared before its first use (Icarus Verilog needs that)."""
+    t = (pdk_dir() / "libs.ref" / "sky130_sram_macros" / "verilog" / f"{name}.v").read_text()
+    decl = "reg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];\n"
+    first = t.find("  // All inputs are registers")
+    if decl in t and 0 <= first < t.find(decl):
+        t = t.replace(decl, "", 1)
+        t = t[:first] + decl + t[first:]
+    f = dest / f"{name}.v"
+    f.write_text(t)
+    return f
+
+
+def gate_sim(files: list[Path], top: str, tb: Path, clock_ns: float = 10.0, pdk: str = PDK, scl: str = "sky130_fd_sc_hd",
+             timeout: float = 600) -> dict[str, Any]:
+    """Synthesise `files` with LibreLane's Yosys step and simulate the netlist (zero delay) with the PDK's cell models and the grader's testbench."""
+    with tempfile.TemporaryDirectory() as d:
+        keep = Path(d) / "run"
+        syn = flow(files, top, clock_ns, to="Yosys.Synthesis", keep=keep, pdk=pdk, timeout=timeout)
+        nl = next(iter(sorted(keep.glob("**/*.nl.v"))), None)
+        if not syn["ok"] or nl is None:
+            return {"ok": False, "stage": "synthesis", "log": syn["log"][-600:]}
+        lib = pdk_dir(pdk) / "libs.ref" / scl / "verilog"
+        models = [lib / "primitives.v", lib / f"{scl}.v"]
+        sim = simulate([*models, nl], [tb], defines=["FUNCTIONAL", "UNIT_DELAY=#0"], timeout=timeout)
+        return {**sim, "stage": "gate-level " + sim["stage"]}

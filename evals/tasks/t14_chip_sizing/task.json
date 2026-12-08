@@ -1,0 +1,9 @@
+{
+ "id": "t14_chip_sizing",
+ "tier": "llm",
+ "title": "Size an on-chip SRAM weight store for a GGUF model on sky130A / Caravel, from the file and the PDK",
+ "flow": false,
+ "timeout_s": 1200,
+ "top": "none",
+ "no_rtl": true
+}

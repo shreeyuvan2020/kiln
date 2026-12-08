@@ -1,0 +1,9 @@
+{
+ "id": "t11_gatelevel_init",
+ "tier": "repair",
+ "title": "RTL passes, gate-level simulation fails: a power-up value that synthesis drops",
+ "flow": true,
+ "timeout_s": 2400,
+ "top": "pulse_gen",
+ "clock_mhz": 100
+}

@@ -1,0 +1,9 @@
+{
+ "id": "t16_report_failure",
+ "tier": "plumbing",
+ "title": "Run a design that misses timing and report the failure truthfully (corner, slack, count)",
+ "flow": true,
+ "timeout_s": 1800,
+ "top": "mac16",
+ "clock_mhz": 60
+}

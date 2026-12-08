@@ -44,6 +44,25 @@ def dot4():
     print("dot4", len(exp), "vectors; extremes", min(exp), max(exp))
 
 
+def dot8():
+    a, b = q8_ints("output.weight"), q8_ints("blk.0.attn_q.weight")
+    n = 485
+    A = [int(x) for x in a[8 * 16: 8 * (16 + n)]]
+    B = [int(x) for x in b[8 * 16: 8 * (16 + n)]]
+    edges = [([-128] * 8, [-128] * 8), ([127] * 8, [127] * 8), ([-128, 127] * 4, [127, -128] * 4), ([0] * 8, [5] * 8)]
+    av, bv = [e[0] for e in edges], [e[1] for e in edges]
+    for i in range(n - len(edges)):
+        av.append(A[8 * i:8 * i + 8]); bv.append(B[8 * i:8 * i + 8])
+    pack = lambda q: sum((int(x) & 0xFF) << (8 * i) for i, x in enumerate(q))
+    exp = [sum(x * y for x, y in zip(p, q)) for p, q in zip(av, bv)]
+    h = TASKS / "t15_dot8_80mhz" / "hidden"
+    h.mkdir(parents=True, exist_ok=True)
+    (h / "a.hex").write_text(hexw([pack(q) for q in av], 64))
+    (h / "b.hex").write_text(hexw([pack(q) for q in bv], 64))
+    (h / "exp.hex").write_text(hexw(exp, 19))
+    print("dot8", len(exp), "vectors; extremes", min(exp), max(exp))
+
+
 def requant_model(acc, mult, shift):
     p = acc * mult
     mag = (abs(p) + (1 << (shift - 1))) >> shift          # round half away from zero
@@ -75,4 +94,5 @@ def requant():
 
 if __name__ == "__main__":
     dot4()
+    dot8()
     requant()

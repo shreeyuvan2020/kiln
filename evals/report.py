@@ -42,6 +42,10 @@ def main() -> int:
     rows = [json.loads(l) for l in open(a.results) if l.strip()]
     if a.agent:
         rows = [r for r in rows if r["agent"] == a.agent]
+    invalid = [r for r in rows if r.get("invalid")]
+    rows = [r for r in rows if not r.get("invalid")]
+    if invalid:
+        print(f"!! {len(invalid)} runs never started ({invalid[0]['invalid']}) and are left out\n")
     bad = [r for r in rows if r.get("grader_error")]
     rows = [r for r in rows if not r.get("grader_error")]
     if bad:

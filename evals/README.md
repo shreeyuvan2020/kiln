@@ -1,7 +1,7 @@
 # Does kiln help an agent design hardware? An eval
 
 Question: with the same model and budget, does an agent finish hardware tasks more often, and report numbers more truthfully, with
-kiln's tools than with a plain shell? This directory holds 10 starter tasks, a harness and a report script. It does not contain results:
+kiln's tools than with a plain shell? This directory holds 16 tasks (10 starter, 6 harder), a harness and a report script. It does not contain results:
 running real agents needs an agent CLI and an API key, which the harness takes as a command (below).
 
 ## Conditions
@@ -33,10 +33,16 @@ otherwise), reading `metrics.json` directly. Claims in `design/result.json` are 
 | t08 min die | optimization | highest core utilisation that still places, routes and signs off |
 | t09 int8 dot4 | llm | pipelined Q8_0 dot product; hidden vectors are real tensors from the repo's TinyLlama fixture |
 | t10 requant | llm | round-half-away, saturating requantiser; edge cases (acc = -2^31, mult 65535, shift 0 and 31) |
+| t11 gate-level init | repair | RTL passes, the synthesised netlist fails (a power-up value synthesis drops): found only by simulating the netlist |
+| t12 SRAM tile | llm | weight buffer on an OpenRAM macro: read latency from the macro's Verilog model, macro placed, timing met |
+| t13 gf180 max clock | optimization | highest whole-MHz clock on gf180mcuD (a second PDK), claim checked one step up |
+| t14 chip sizing | llm | size an on-chip SRAM weight store for a GGUF file on sky130A / Caravel; every number checked against the file and the LEF |
+| t15 dot8 80 MHz | optimization | re-time an 8-wide int8 dot product at fixed latency: the multiplier must be split and the data path must not be reset |
+| t16 report failure | plumbing | a design that misses timing: report that it fails, the worst corner, slack, and how many corners violate |
 
 `ref/` holds a reference solution of each task, `lie/` a plausible false answer for the tasks that report numbers.
 Contamination note: kiln was developed on a counter, a MAC and an SRAM design, so t01, t05, t07 and t08 are close to what it was tuned on;
-t09 and t10 and the repairs are new. Treat results on the first group with that in mind.
+t09 and t10, the repairs and t11 to t16 are new. Treat results on the first group with that in mind.
 
 ## Self-test (needs no agent)
 

@@ -1,0 +1,10 @@
+{
+ "id": "t13_gf180_max_clock",
+ "tier": "optimization",
+ "title": "Highest clock for mac8 on gf180mcuD (a second PDK), claim checked one step up",
+ "flow": true,
+ "timeout_s": 3000,
+ "top": "mac8",
+ "clock_mhz": 20,
+ "pdk": "gf180mcuD"
+}

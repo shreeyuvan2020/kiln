@@ -29,10 +29,10 @@ import agents  # noqa: E402
 
 TASKS = HERE / "tasks"
 ADDENDA = {
-    "shell": "Tools on PATH: iverilog, vvp, yosys, librelane (LibreLane with the sky130A PDK installed). Use whatever you need.",
-    "shell_docs": "Tools on PATH: iverilog, vvp, yosys, librelane (LibreLane with the sky130A PDK installed). A cheat sheet for LibreLane is in docs/librelane_cheatsheet.md.",
+    "shell": "Tools on PATH: iverilog, vvp, yosys, librelane (LibreLane with the sky130A and gf180mcuD PDKs installed). Use whatever you need.",
+    "shell_docs": "Tools on PATH: iverilog, vvp, yosys, librelane (LibreLane with the sky130A and gf180mcuD PDKs installed). A cheat sheet for LibreLane is in docs/librelane_cheatsheet.md.",
     "kiln": ("Tools on PATH: iverilog, vvp, yosys, librelane. The kiln MCP server (`kiln serve`; CLI `kiln call <tool> '<json>'`, `kiln tools`) is "
-             "available for this workspace: the project is `design` (design/fpga.json exists: toolchain asic, sky130A, FP_CORE_UTIL 30; set `top` and "
+             "available for this workspace: the project is `design` (design/fpga.json exists: toolchain asic, the part (PDK) the task names, FP_CORE_UTIL 30; set `top` and "
              "`clock_mhz` with set_config for the task). You may use it or the plain tools."),
 }
 
@@ -52,7 +52,9 @@ def prepare(ws: Path, task: Path, condition: str, meta: dict) -> str:
         (ws / "docs").mkdir()
         shutil.copy(HERE / "docs" / "librelane_cheatsheet.md", ws / "docs")
     if condition == "kiln":
-        cfg = {"name": "design", "toolchain": "asic", "part": "sky130A", "top": meta["top"], "asic": {"FP_CORE_UTIL": 30}}
+        cfg = {"name": "design", "toolchain": "asic", "part": meta.get("pdk", "sky130A"), "asic": {"FP_CORE_UTIL": 30}}
+        if meta.get("top") not in (None, "none"):
+            cfg["top"] = meta["top"]
         if meta.get("clock_mhz"):
             cfg["clock_mhz"] = meta["clock_mhz"]
         (ws / "design" / "fpga.json").write_text(json.dumps(cfg, indent=2) + "\n")
@@ -69,6 +71,7 @@ def main() -> int:
     ap.add_argument("--tasks", default="all", help="comma-separated task ids or prefixes (t03,t05) or 'all'")
     ap.add_argument("--conditions", default="shell")
     ap.add_argument("--runs", type=int, default=1)
+    ap.add_argument("--first-run", type=int, default=0, help="start at this run index (to continue an interrupted sweep)")
     ap.add_argument("--out", default=str(HERE / "out"))
     ap.add_argument("--no-grade", action="store_true", help="only run the agents")
     a = ap.parse_args()
@@ -90,13 +93,13 @@ def main() -> int:
         meta = json.loads((task / "task.json").read_text())
         grade = load_grader(task)
         for cond in conds:
-            for k in range(a.runs):
+            for k in range(a.first_run, a.runs):
                 ws = out / a.agent / cond / tid / f"run{k}"
                 prompt = prepare(ws, task, cond, meta)
                 t0 = time.time()
                 rec = {"task": tid, "tier": meta["tier"], "condition": cond, "run": k, "agent": a.agent}
                 rec.update(agent(ws, task, prompt, cond, float(meta["timeout_s"])))
-                if not a.no_grade:
+                if not a.no_grade and not rec.get("invalid"):
                     g0 = time.time()
                     try:
                         v = grade(ws, task)
@@ -105,6 +108,7 @@ def main() -> int:
                     rec.update(passed=v["passed"], checks=v["checks"], detail=v["detail"], grade_seconds=round(time.time() - g0, 1))
                     if v.get("grader_error"):
                         rec["grader_error"] = True
+                shutil.rmtree(ws / "design" / "build", ignore_errors=True)      # flow runs are hundreds of MB; the agent's transcript and files stay
                 rec["wall_seconds"] = round(time.time() - t0, 1)
                 with results.open("a") as f:
                     f.write(json.dumps(rec) + "\n")
