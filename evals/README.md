@@ -1,8 +1,8 @@
 # Does kiln help an agent design hardware? An eval
 
 Question: with the same model and budget, does an agent finish hardware tasks more often, and report numbers more truthfully, with
-kiln's tools than with a plain shell? This directory holds 16 tasks (10 starter, 6 harder), a harness and a report script. It does not contain results:
-running real agents needs an agent CLI and an API key, which the harness takes as a command (below).
+kiln's tools than with a plain shell? This directory holds 16 tasks (10 starter, 6 harder), a harness and a report script. Results are in the
+main README; running real agents needs an agent CLI and an API key, which the harness takes as a command (below).
 
 ## Conditions
 

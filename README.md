@@ -182,8 +182,30 @@ implementations differ by ~0.5-1% in the logits. Compare stage by stage, where h
 
 ## Evals
 
-`evals/` holds 10 tasks, a harness and a report script that compare an agent with a plain shell, a shell plus a LibreLane cheat
-sheet, and kiln. See [evals/README.md](evals/README.md); no agent results are published yet.
+`evals/` holds 16 tasks, a harness and a report script that compare an agent with a plain shell (`shell`), a shell plus a
+LibreLane cheat sheet (`shell_docs`), and kiln. An independent grader re-runs the simulator and the flow on what the agent left
+and checks every number the agent reports. See [evals/README.md](evals/README.md).
+
+Results so far (agents run through Amp, kiln reached as an MCP server; passes / valid runs, 95% Wilson intervals are wide at these sizes):
+
+| model, tasks, runs per cell | shell | shell_docs | kiln | median agent time (shell / docs / kiln) |
+|---|---|---|---|---|
+| Claude Opus 5.5, t01-t10, 1 | 10/10 | 10/10 | 10/10 | 250 / 190 / 115 s |
+| Claude Sonnet 5.5, t05 and t11-t16, 5 | 31/32 | 33/33 | 33/35 | 192 / 208 / 213 s |
+| DeepSeek V4.1 Flash, t12, t13, t15, t16, 5 | 14/14 | 14/14 | 14/14 | 1185 / 967 / 1065 s |
+| DeepSeek V4.1 Flash 1017, same tasks, 5 | 20/20 | 20/20 | 20/20 | 988 / 818 / 691 s |
+
+- **Accuracy does not separate the conditions.** Every paired test gives p of 0.69 or more. These models close timing, report slack
+  and pick the right clock in all three conditions; every claim the grader checked was correct (about 200 claims, no wrong one).
+- **Speed is suggestive, not shown.** Kiln halved agent time on the 10 easy tasks (1 run each) and was about 30% faster on DeepSeek
+  1017, but it was not faster for Sonnet or the first DeepSeek round.
+- **Kiln is often not used.** Amp lists MCP tools as deferred ones the model finds with `tool_search` and calls through
+  `code_exec`: 13 of 36 Sonnet kiln runs used kiln, 19 of 20 in the DeepSeek 1017 round.
+- **Excluded runs.** 5 Sonnet runs (killed, or the machine's `/tmp` quota full) and 18 DeepSeek runs (Amp credit balance ran out)
+  never ran properly and are left out. A Claude-subagent round (kiln through its CLI) gave 10/10, 10/10 and 9/10; the one miss was an
+  ambiguous prompt (t05), since fixed.
+- **Limits of this evidence.** All tasks are small, the models are strong (almost every cell passes), the first round has one run
+  per cell, and only the Claude and DeepSeek families were run. A kiln advantage on weaker models or harder designs is untested.
 
 ## Safety
 
