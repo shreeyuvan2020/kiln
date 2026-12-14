@@ -219,6 +219,10 @@ def _write_matmul_inputs(ref: Reference, stages: dict[str, np.ndarray], out_dir:
             quant.write_blocks_hex(out_dir / f"{inp}.q8", d, q.view(np.uint8))
             done.add(inp)
         tt, d, qs = quant.raw_blocks(ref.m.tensors[tensor])
+        if d.shape[1] != q.shape[1]:
+            raise ToolError(f"{tensor} has {d.shape[1]} Q8_0 blocks per row, but its input {inp} is "
+                            f"{stages[inp].shape[-1]} wide and takes {q.shape[1]}: the weights must quantize "
+                            "their inputs in the same blocks.")
         if tensor not in done:
             quant.write_blocks_hex(out_dir / "weights" / tensor, d, qs)
             done.add(tensor)

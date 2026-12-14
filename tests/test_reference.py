@@ -76,6 +76,25 @@ def test_quantize_q8_0_follows_llama_cpp():
     assert list(q[0, 0, :4]) == [25, -50, 12, 127]                          # 12.5 -> 12: ties to even
 
 
+def test_quantize_q8_0_pads_rows_to_whole_blocks():
+    """stories260K's n_ff = 172 is not a multiple of 32: a row takes ceil(K / 32) blocks, the last one zero-padded.
+
+    The scales are llama.cpp's quantize_row_q8_0_ref on the same rows zero-padded to 192.
+    """
+    from kiln import quant
+
+    rng = np.random.default_rng(1)
+    x = rng.standard_normal((3, 172)).astype(np.float32) * 3
+    x[1, 100:] = 0.0                                                # a row whose last blocks are all padding
+    q, d = quant.quantize_q8_0(x)
+    assert q.shape == (3, 6, 32) and d.shape == (3, 6)
+    assert d.tolist() == [[11289, 10797, 10958, 11188, 10871, 10743],
+                          [11351, 10779, 10619, 9608, 0, 0],
+                          [10860, 10754, 10981, 10865, 11192, 10511]]
+    assert not q[0, 5, 12:].any() and not q[1, 4:].any()             # the padding quantizes to zero
+    q160, d160 = quant.quantize_q8_0(x[:, :160])                    # whole blocks do not see the padding
+    assert np.array_equal(d[:, :5], d160) and np.array_equal(q[:, :5], q160)
+
 def test_gguf_inspect_reports_shapes_and_bandwidth(model_ws):
     r = tools.gguf_inspect(model_ws, board="kv260")
     hp = r["hparams"]

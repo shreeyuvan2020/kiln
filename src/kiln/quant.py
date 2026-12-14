@@ -6,6 +6,9 @@ other step (norms, RoPE, softmax, residuals) stays float32. The contract the RTL
 * Activation quantization (llama.cpp's x86 Q8_0), per block of 32 float32 values x, in hwmath float32:
       amax = max|x|;  id = 127 / amax (0 if amax == 0);  q = rint(x * id) (ties to even)
       d = fp16(amax / 127)   (round to nearest even, fp16 subnormals kept)
+  That is llama.cpp's AVX2 path (ggml-cpu/arch/x86/quants.c: id = 127/amax, _MM_ROUND_NEAREST). Its
+  scalar reference (ggml-quants.c: id = 1/d, roundf) rounds half away from zero, so the two agree on
+  real activations and differ by one step only on exact ties.
 * Dot product of one output row:  y = fp32( sum_b sumi_b * d_w[b] * d_a[b] ),  sumi_b = sum_j w_j * q_j
   The sum is exact (a wide integer accumulator) and rounded to float32 once, ties to even, so the
   result does not depend on summation order. With fp16 scales value(d) = M * 2^(E - 25) for an
@@ -50,12 +53,17 @@ def block_values(tt: str, qs: np.ndarray) -> np.ndarray:
 
 
 def quantize_q8_0(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """float32 (T, K) -> (q int8 (T, nb, 32), d fp16 bits uint16 (T, nb)), in hardware float32 (hwmath)."""
+    """float32 (T, K) -> (q int8 (T, nb, 32), d fp16 bits uint16 (T, nb)), in hardware float32 (hwmath).
+
+    nb = ceil(K / 32) blocks per row; when K is not a multiple of 32 the last block is zero-padded,
+    so amax and the dot products see only the real values.
+    """
     from . import hwmath as hm
 
     x = hm.canon(x)
     if x.shape[-1] % QK:
-        raise ToolError(f"row length {x.shape[-1]} is not a multiple of {QK}.")
+        pad = -x.shape[-1] % QK
+        x = np.concatenate([x, np.zeros(x.shape[:-1] + (pad,), dtype=np.float32)], axis=-1)
     xb = x.reshape(x.shape[0], -1, QK)
     amax = np.abs(xb).max(axis=-1)
     d = hm.f2h(hm.div(amax, np.float32(127.0)))
