@@ -2,10 +2,14 @@
 
 Synthesis and implementation can run far longer than an LLM tool call may
 block, so every run is a Job: started in a thread, logged to a file, and
-polled with job_status.  Jobs live in this process; the log files persist.
+polled with job_status.  Jobs live in this process, so a job started by another
+process (a `kiln call` that outlived its caller) is only reachable through the
+record each job writes to <project>/build/jobs/<id>.json: id, kind, status,
+times, log path and pids.
 """
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -15,6 +19,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+JOBS_DIR = Path("build") / "jobs"
 
 
 @dataclass
@@ -52,6 +58,48 @@ def new_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
+def record_path(job: Job) -> Path:
+    return job.project_root / JOBS_DIR / f"{job.id}.json"
+
+
+def write_record(job: Job) -> None:
+    """Persist what another process would need to report this job. Never fails the job."""
+    rec = {
+        "job_id": job.id,
+        "kind": job.kind,
+        "status": job.status,
+        "started": round(job.started, 1),
+        "ended": None if job.ended is None else round(job.ended, 1),
+        "elapsed_seconds": job.elapsed,
+        "log": str(job.log_path),
+        "pid": job._proc.pid if job._proc else None,       # the EDA process, not this one
+        "host_pid": os.getpid(),                            # the kiln process that owns the job
+    }
+    if job.result is not None:
+        rec["ok"] = job.result.get("ok")
+        if job.result.get("error"):
+            rec["error"] = job.result["error"]
+    try:
+        path = record_path(job)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rec, indent=1) + "\n")
+    except OSError:
+        pass
+
+
+def find_record(root: Path, job_id: str) -> dict[str, Any] | None:
+    """The record of `job_id` under any project of `root`, up to two directory levels down."""
+    if not job_id.isalnum():
+        return None
+    for pattern in ("*", "*/*"):
+        for f in root.glob(f"{pattern}/{JOBS_DIR}/{job_id}.json"):
+            try:
+                return json.loads(f.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+    return None
+
+
 def _kill(proc: subprocess.Popen) -> None:
     try:
         if os.name == "posix":
@@ -83,6 +131,7 @@ class JobManager:
                 raise RuntimeError(busy.id)
             self._jobs[job.id] = job
         job.log_path.parent.mkdir(parents=True, exist_ok=True)
+        write_record(job)
         threading.Thread(target=self._run, args=(job,), daemon=True, name=f"job-{job.id}").start()
         return job
 
@@ -133,6 +182,7 @@ class JobManager:
                 job.result = job.finalize(job)
             except Exception as e:  # never leave a job without a result
                 job.result = {"ok": False, "status": job.status, "error": f"internal error while collecting results: {e!r}"}
+            write_record(job)
             job.done.set()
 
 

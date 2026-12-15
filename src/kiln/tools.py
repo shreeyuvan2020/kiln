@@ -10,6 +10,7 @@ the tool waits `wait_seconds` and returns the finished result, or
 import functools
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from . import asic, oss, parse, scripts, vivado
+from . import asic, jobs, oss, parse, scripts, vivado
 from . import shuttle as slots
 from .config import (
     BUILD_DIR, CONFIG_NAME, DEFAULTS, IDENT, SIM_TIME, TOOLCHAINS, Project, ToolError, inside,
@@ -922,13 +923,36 @@ def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_t
 def job_status(job_id: str, wait_seconds: float = 0) -> dict:
     """Poll a job from build/simulate/etc. With wait_seconds, blocks until it finishes or the time passes.
 
-    Returns the same final result as the original call once done. Jobs are lost if the server restarts;
-    the logs stay in build/logs/.
+    Returns the same final result as the original call once done. A job started by another kiln process
+    (a `kiln call` that outlived its caller) is reported from its build/jobs/<id>.json record: status,
+    times and the log path, without the result itself, and it cannot be cancelled from here.
     """
     job = MANAGER.get(job_id)
     if job is None:
-        raise ToolError(f"Unknown job_id {job_id!r} (jobs do not survive a server restart; see build/logs/).")
+        rec = jobs.find_record(workspace_root(), job_id)
+        if rec is not None:
+            alive = rec.get("status") == "running" and _pid_alive(rec.get("host_pid"))
+            if rec.get("status") == "running" and not alive:
+                rec["status"] = "unknown: the process that ran it ended without finishing"
+            rec["note"] = ("From build/jobs; the job ran in another kiln process, so this is its record, not its "
+                           "result. The log has the detail, and cancel_job cannot reach it.")
+            return {"ok": rec.get("ok", True), **rec}
+        raise ToolError(f"Unknown job_id {job_id!r}: no running job and no build/jobs/{job_id}.json in the workspace.")
     return _await(job, wait_seconds)
+
+
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int):
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True         # it exists, it is just not ours to signal
+    except OSError:
+        return False
 
 
 @tool

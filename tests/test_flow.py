@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import time
@@ -184,8 +185,39 @@ def test_job_polling_returns_final_result(env, counter, monkeypatch):
     monkeypatch.setenv("FAKE_SLEEP", "1")
     first = tools.build(counter, until="synth", wait_seconds=0)
     assert first["status"] == "running"
+    rec = env / counter / "build" / "jobs" / f"{first['job_id']}.json"
+    assert json.loads(rec.read_text())["status"] == "running"        # readable by another process
     final = tools.job_status(first["job_id"], wait_seconds=30)
     assert final["ok"] and final["status"] == "succeeded" and final["stages_completed"] == ["synth"]
+    assert json.loads(rec.read_text())["status"] == "succeeded"
+
+
+def test_job_status_reads_a_record_from_another_process(env):
+    d = env / "p" / "build" / "jobs"
+    d.mkdir(parents=True)
+    (d / "abc12345.json").write_text(json.dumps({
+        "job_id": "abc12345", "kind": "build", "status": "succeeded", "started": 1.0, "ended": 2.0,
+        "elapsed_seconds": 1.0, "log": "build/logs/build-abc12345.log", "pid": None, "host_pid": 1, "ok": True}))
+    r = tools.job_status("abc12345")
+    assert r["ok"] is True and r["status"] == "succeeded" and "another kiln process" in r["note"]
+
+
+def test_job_status_says_when_the_process_that_ran_it_died(env):
+    d = env / "p" / "build" / "jobs"
+    d.mkdir(parents=True)
+    (d / "dead1234.json").write_text(json.dumps({
+        "job_id": "dead1234", "kind": "build", "status": "running", "host_pid": 2 ** 22 + 1}))  # above pid_max
+    r = tools.job_status("dead1234")
+    assert "ended without finishing" in r["status"]
+
+
+def test_job_status_keeps_running_while_its_process_is_alive(env):
+    d = env / "p" / "build" / "jobs"
+    d.mkdir(parents=True)
+    (d / "live1234.json").write_text(json.dumps({
+        "job_id": "live1234", "kind": "build", "status": "running", "host_pid": os.getpid()}))
+    r = tools.job_status("live1234")
+    assert r["status"] == "running"
 
 
 def test_timeout_kills_job(env, counter, monkeypatch):
