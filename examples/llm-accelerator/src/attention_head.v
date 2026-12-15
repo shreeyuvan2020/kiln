@@ -23,7 +23,8 @@ module attention_head (
     output wire        o_we,
     output wire [3:0]  o_addr,
     output wire [31:0] o_data,
-    output reg         done
+    output reg         done,
+    output wire        consume      // a stream value is taken this cycle: want && req, not req
 );
     localparam [2:0] IDLE = 3'd0, SCORE = 3'd1, NLD = 3'd2, SMX0 = 3'd3, SMX1 = 3'd4,
                      PVS = 3'd5, PV = 3'd6, FIN = 3'd7;
@@ -67,6 +68,10 @@ module attention_head (
         .n_keys(nk), .v_valid(pv_want && req), .v_data(data),
         .o_we(o_we), .o_addr(o_addr), .o_data(o_data), .done(pv_done), .want(pv_want)
     );
+
+    // req is "want, one cycle late" and stays high for a cycle after the last dim of a key, so the
+    // caller must count the cycles a unit actually takes a value, not the request
+    assign consume = (score_want && req) || (pv_want && req);
 
     always @(posedge clk) begin
         done <= 1'b0;
