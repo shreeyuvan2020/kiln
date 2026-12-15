@@ -128,7 +128,7 @@ def test_real_flow_counter(env):
 
     b = finished(tools.build("c", until="bitstream"))
     assert b["ok"], b
-    assert b["stages_completed"] == ["rtl", "synth", "impl", "bitstream"]
+    assert b["stages_completed"] == ["rtl", "synth", "cts", "impl", "bitstream"]   # a full flow passes through cts
     r = b["results"]
     assert r["timing"]["timing_met"] is True and 0 < r["timing"]["wns_ns"] < 10 and r["timing"]["clock_period_ns"] == 10.0   # a real clock, not "No paths found"
     assert r["signoff"]["manufacturability"] == {"antenna": "Passed", "lvs": "Passed", "drc": "Passed"}
@@ -150,7 +150,8 @@ def test_real_flow_counter(env):
     # a die too dense to place: the error says what to change
     tools.set_config("c", {"clock_mhz": 100, "asic": None})
     d = finished(tools.build("c", until="bitstream"))
-    assert d["ok"] is False and "FP_CORE_UTIL" in d["hint"] and d["stages_completed"] == ["rtl", "synth"] and "timing" not in d["results"]
+    assert d["ok"] is False and "FP_CORE_UTIL" in d["hint"] and d["stages_completed"] == ["rtl", "synth", "cts"]   # it fails in the resizer, past CTS
+    assert "timing" not in d["results"]                       # post-CTS timing is only a result when cts was asked for
     tools.set_config("c", {"asic": {"FP_CORE_UTIL": 30}})
 
     # errors come back with file and line
@@ -264,7 +265,7 @@ def test_real_flow_with_an_sram_macro(env):
 
     b = finished(tools.build("r", until="bitstream"))
     assert b["ok"], b
-    assert b["stages_completed"] == ["rtl", "synth", "impl", "bitstream"]
+    assert b["stages_completed"] == ["rtl", "synth", "cts", "impl", "bitstream"]   # a full flow passes through cts
     r = b["results"]
     assert r["area"]["macros"] == 1 and 150_000 < r["area"]["macro_area_um2"] < 250_000                   # 479.78 x 397.5 um
     assert r["timing"]["timing_met"] is True and r["timing"]["wns_ns"] > 0

@@ -587,7 +587,7 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
         text, res = _base(p, job, require_marker=not ecp)
         if is_asic:
             res["stages_completed"] = asic.stages_completed(p)
-            res["results"] = asic.results(p)
+            res["results"] = asic.results(p, until=until)
             if res["ok"] and until not in res["stages_completed"]:   # exit 0 but the run never reached the stage asked for
                 res["ok"] = False
                 res["error"] = f"LibreLane exited without completing stage {until!r}; see log_tail."

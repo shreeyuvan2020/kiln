@@ -771,9 +771,12 @@ def _clock_period(p: Project, rd: Path | None = None) -> float | None:
         return None
 
 
-def results(p: Project, rd: Path | None = None) -> dict[str, Any]:
+def results(p: Project, rd: Path | None = None, until: str | None = None) -> dict[str, Any]:
     """Headline numbers of the last build (or of the run in `rd`), shaped like the other toolchains' `results`: area,
-    timing, power (after `impl`) and signoff (DRC, LVS, antenna: after the full flow)."""
+    timing, power (after `impl`) and signoff (DRC, LVS, antenna: after the full flow).
+
+    `until` is the stage the caller asked for: post-CTS timing is reported only for a run that was meant to stop
+    there, so a build that failed after CTS does not present mid-flow timing as its result."""
     m = read_metrics(p, rd)
     if not m:
         return {}
@@ -781,7 +784,7 @@ def results(p: Project, rd: Path | None = None) -> dict[str, Any]:
     stages = stages_completed(p, rd)
     # A cts stop has the post-CTS timing report and nothing else: worth reporting, but labelled so nobody
     # reads it as post-route signoff. Power comes from the post-route STA, so it is absent here.
-    timing_stage = "route" if "impl" in stages else ("cts" if "cts" in stages else None)
+    timing_stage = "route" if "impl" in stages else ("cts" if until == "cts" and "cts" in stages else None)
     if timing_stage is None:      # a flow that stopped earlier has only mid-flow estimates: no verdict
         return out
     t = parse_timing(m, _clock_period(p, rd))
