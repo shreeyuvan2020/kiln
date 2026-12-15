@@ -351,6 +351,9 @@ def parse_timing(pnr: dict[str, Any]) -> dict[str, Any]:
                        "slack_ns": round(period - achieved, 3), "met": f["achieved"] >= f["constraint"]})
     res: dict[str, Any] = {"stage": "route", "clocks": clocks}
     if clocks:
+        slowest = min(clocks, key=lambda c: c["fmax_mhz"])
+        res["fmax_mhz"] = slowest["fmax_mhz"]          # the achieved frequency of the slowest clock
+        res["target_mhz"] = slowest["constraint_mhz"]  # what it had to reach
         res["wns_ns"] = min(c["slack_ns"] for c in clocks)
         res["timing_met"] = all(c["met"] for c in clocks)
     else:
@@ -383,6 +386,31 @@ def parse_paths(pnr: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# a pin assignment, per constraint format: ECP5 LOCATE COMP "x" SITE "P3"; iCE40 set_io x 3; Gowin IO_LOC "x" 3;
+_PIN_LINE = {
+    "ecp5": re.compile(r"^\s*LOCATE\s+COMP\b", re.M | re.I),
+    "ice40": re.compile(r"^\s*set_io\b", re.M | re.I),
+    "gowin": re.compile(r"^\s*IO_LOC\b", re.M | re.I),
+}
+
+
+def pins(p: Project) -> dict[str, Any]:
+    """Whether the design's ports have pins. A constraint file with only a clock is not a pin assignment."""
+    f = fam(p)
+    cons, _ = p.constraint_files()
+    files = [p.rel(x) for x in cons]
+    count = sum(len(_PIN_LINE[f.name].findall(x.read_text(errors="replace"))) for x in cons)
+    if not count:
+        where = f"in {', '.join(files)}" if files else f"and no {f.constraints} file"
+        return {"assigned": False, "assigned_pins": 0, "files": files, "note": (
+            f"No pin is assigned {where}: nextpnr placed every port itself, so this bitstream cannot be programmed "
+            f"meaningfully on a board. Add the board's pins to a {f.constraints} file, or use it as a placement "
+            "experiment.")}
+    return {"assigned": True, "assigned_pins": count, "files": files, "note": (
+        f"{count} pins assigned. Ports missing from the {f.constraints} file are placed by nextpnr, so check the "
+        "bitstream's pins against the board before programming.")}
+
+
 def results(p: Project) -> dict[str, Any]:
     """Headline numbers of the last build, shaped like the Vivado `results`."""
     f = fam(p)
@@ -401,6 +429,7 @@ def results(p: Project) -> dict[str, Any]:
                    else "set clock_mhz in fpga.json (the constraint format has no clock constraints)")
             out["timing"].update(timing_met=None, warning=(
                 f"No clock constraint: nextpnr used its default 12 MHz target, so timing_met is meaningless. To fix: {how}."))
+    out["pins"] = pins(p)
     return out
 
 

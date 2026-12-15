@@ -63,8 +63,14 @@ from `FREQUENCY` in the `.lpf` (ecp5) or `clock_mhz` in `fpga.json`; `build` rep
 fmax and slack but no power; `get_report` has `utilization`, `timing_summary` and `timing_paths`; `check_syntax` and
 `simulate` use Icarus Verilog (the testbench ends with `$finish`); `program_device` uses openFPGALoader; there is no `run_tcl`.
 
+`results` for these flows is nextpnr's place-and-route report: `route_utilization` (the family's key resources),
+`timing` with `fmax_mhz` achieved next to `target_mhz` and a slack per clock, and `pins`. `pins.assigned` is false when
+the constraint file has no pin lines (only a clock, or no file at all), because nextpnr then places every port itself:
+the build still succeeds and produces a bitstream, but `build` says in `hint` that it cannot be programmed meaningfully
+on a board. Pins left out of the constraints are placed by nextpnr (fine for experiments, not for a board).
+
 Verified with the real tools in this repo's tests: ECP5 (Icepi Zero blinky), iCE40 `up5k-sg48` and Gowin Tang Nano 9K
-(counters). Pins left out of the constraints are placed by nextpnr (fine for experiments, not for a board).
+(counters).
 
 ### ASIC: LibreLane on sky130A and gf180mcuD
 

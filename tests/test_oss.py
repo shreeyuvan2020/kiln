@@ -39,7 +39,20 @@ def test_timing_slack_and_fail_come_from_fmax_and_constraint():
     assert by["$glbnet$clk"]["slack_ns"] == -2.5 and by["$glbnet$clk"]["met"] is False   # 10.0 - 12.5
     assert by["$glbnet$slow"]["slack_ns"] == 17.5 and by["$glbnet$slow"]["met"] is True  # 20.0 - 2.5
     assert t["wns_ns"] == -2.5 and t["timing_met"] is False
+    assert (t["fmax_mhz"], t["target_mhz"]) == (80.0, 100.0)      # the slowest clock, next to what it had to reach
     assert oss.parse_timing({})["timing_met"] is None
+
+
+def test_pins_say_whether_the_bitstream_has_a_pin_assignment(env):
+    from kiln import tools
+
+    assert tools.project_init("p", toolchain="ecp5", part="25k-CABGA256-6", top="top", template="counter")["ok"]
+    p = config.Project.load("p")
+    # the counter template's .lpf sets only FREQUENCY, which is not a pin assignment
+    assert oss.pins(p)["assigned"] is False and "cannot be programmed meaningfully" in oss.pins(p)["note"]
+    tools.write_file("p", "constraints/pins.lpf", 'LOCATE COMP "clk" SITE "P3";\nLOCATE COMP "q" SITE "P4";\n')
+    pins = oss.pins(p)
+    assert pins["assigned"] is True and pins["assigned_pins"] == 2 and "check the bitstream's pins" in pins["note"]
 
 
 def test_paths_and_utilization_have_the_vivado_shapes():

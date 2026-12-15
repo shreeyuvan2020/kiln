@@ -607,6 +607,11 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
         timing = res["results"].get("timing", {})
         if res["ok"] and timing.get("timing_met") is False:
             res["hint"] = "Build finished but timing is NOT met (negative WNS). Use get_report kind=timing_paths, then fix RTL, relax the clock, or set directives."
+        if res["ok"] and ecp and until == "bitstream" and not res["results"].get("pins", {}).get("assigned", True) \
+                and "hint" not in res:
+            res["hint"] = ("The bitstream has no pin assignment: nextpnr placed the ports itself, so it cannot be "
+                           f"programmed meaningfully on a board. Add the board's pins to constraints/<top>"
+                           f"{oss.fam(p).constraints}.")
         return res
 
     return _launch(p, "build", steps, finalize, timeout_seconds, wait_seconds)
