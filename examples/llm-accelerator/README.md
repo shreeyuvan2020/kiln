@@ -7,9 +7,9 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 **Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
 The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
-residual vector added to it. `src/rmsnorm.v` and `src/rope.v` compute the layer's norm and rotary
-position embedding as verified units, and `fp_mul` and `fp_div` are verified but not yet on the die;
-attention, softmax and SwiGLU are still host work.
+residual vector added to it. `src/rmsnorm.v`, `src/rope.v` and `src/fp_exp.v` compute the layer's norm,
+rotary embedding and exponential as verified units, and `fp_mul` and `fp_div` are verified but not yet on
+the die; attention, softmax and SwiGLU are still host work.
 
 | Unit | State |
 |---|---|
@@ -18,6 +18,7 @@ attention, softmax and SwiGLU are still host work.
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/fp_exp.v` | bit-exact on 1217 values against `kiln.hwmath.exp`, which is a fixed float32 sequence this unit repeats operation for operation (softmax arguments, the whole unclamped range, random bit patterns, both clamp boundaries) |
 | `src/rope.v` | bit-exact on 299 rows against `kiln.hwmath.rope` (the model's own tables, random angles, magnitudes from 1e-30 to 1e30); `compare_vectors` reports `L0.q_rope` rel_err 0 on mini32 |
 | `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
 | build | sky130A at 20 MHz: see [Signoff](#signoff) |
@@ -83,6 +84,7 @@ test underflow before overflow for the same reason.
     python examples/llm-accelerator/check_fp_add.py [rtl-file]
     python examples/llm-accelerator/check_rmsnorm.py [src-dir]
     python examples/llm-accelerator/check_rope.py [src-dir]
+    python examples/llm-accelerator/check_exp.py [src-dir]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -106,6 +108,11 @@ shifts, so dropping any barrel stage changes one of those rows.
 epsilon (2.1e17 on a row whose sum of squares underflows). It does not distinguish three Newton
 iterations from four: both are converged, at 3.1e-7 and 2.8e-7, which is why the threshold is 1e-6
 rather than an exact match.
+
+`check_exp.py` also expects exact matches and catches dropping the low half of the ln2 split (758
+values) and truncating instead of flooring `x*log2e + 0.5` (377). Dropping the `x < LO` clamp changes
+nothing in its 1217 values: the exponent scale already flushes those results to zero, so the clamp is
+defensive rather than load-bearing.
 
 `check_rope.py` expects exact matches, because the unit repeats the reference's operations, and catches
 three sign and index mistakes: adding `x1*sin` where it should subtract it (6.9e3), multiplying by
@@ -270,7 +277,7 @@ Two details cost real time and are worth keeping:
 ## Next
 
 1. Wire `rmsnorm.v` and `rope.v` into the chip top and rebuild, so the signoff covers it.
-2. Softmax and attention: exp and the reciprocal are the expensive parts, and a table is the cheap
-   version.
+2. Softmax and attention: `fp_exp` is in place, so what is left is the running max, the sum and the
+   reciprocal, then the probability-times-value matvec.
 3. Integrate the adder into the chip top and rebuild, so the signoff covers it.
 4. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
