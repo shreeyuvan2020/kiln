@@ -77,6 +77,10 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 - **Config.** `clock_mhz` sets the clock (the port must be named `clk`, or set `CLOCK_PORT`). Any other LibreLane variable
   goes in the `asic` object of `fpga.json`, e.g. `{"FP_CORE_UTIL": 30}`; variables that `top`, `sources`, `defines`,
   `generics` or `clock_mhz` set are refused. A `constraints/*.sdc` replaces the generated constraints.
+- **The post-CTS resizer.** It iterates until it gives up, so a design that misses timing badly can spend half an hour
+  growing a path it cannot fix. `build(until="cts")` shows whether the clock is right before that happens, and
+  `{"RUN_POST_CTS_RESIZER_TIMING": false}` in the `asic` object skips the step entirely (it was 3 minutes on a 36k-cell
+  design that met timing, and much longer on one that did not).
 - **`build(until=...)`.** `rtl` = lint, `synth` = Yosys, `cts` = clock tree and the post-CTS timing report, `impl` = place, route,
   timing, `bitstream` = the whole flow. `cts` is the cheap place to find a clock that is too fast: the post-CTS `wns.max.rpt` has
   the answer before routing, DRC and LVS run, and before the post-CTS resizer spends its time on a path it cannot fix.
