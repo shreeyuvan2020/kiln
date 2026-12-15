@@ -37,6 +37,7 @@ def test_counter_template_full_flow(env, counter):
     assert tools.check_syntax(counter)["ok"]
     sim = tools.simulate(counter)
     assert sim["ok"] and sim["verdict"] == "pass"
+    assert (env / counter / "build" / "sim" / "dump").is_dir()   # compare_vectors' default actual_dir
 
     b = tools.build(counter, until="impl")
     assert b["ok"], b

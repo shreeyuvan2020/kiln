@@ -514,6 +514,7 @@ def simulate(
     sim_dir = p.build / "sim"
     shutil.rmtree(sim_dir, ignore_errors=True)
     sim_dir.mkdir(parents=True)
+    (sim_dir / "dump").mkdir()      # where compare_vectors looks; $fopen cannot create it
     ecp = p.cfg["toolchain"] != "vivado"
     if gate_level and p.cfg["toolchain"] != "asic":
         raise ToolError("gate_level is for the asic toolchain.")
