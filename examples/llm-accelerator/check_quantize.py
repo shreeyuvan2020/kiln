@@ -21,7 +21,8 @@ HERE = Path(__file__).parent
 def rows():
     rng = np.random.default_rng(71)
     f32 = lambda a: np.asarray(a, np.float32)
-    out = [f32(rng.standard_normal(32)) * s for s in (1e-3, 1.0, 7.0, 1e3)]
+    # 1e-4 and 5e-4 put the scale below the fp16 minimum normal, where the subnormal path lives
+    out = [f32(rng.standard_normal(32)) * s for s in (1e-4, 5e-4, 1e-3, 1.0, 7.0, 1e3)]
     out += [f32(rng.uniform(-1, 1, 32)) for _ in range(6)]
     # the shape a norm output has: mostly around one, a few large values
     v = f32(rng.standard_normal(32) * 0.5)
