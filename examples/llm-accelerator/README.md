@@ -13,8 +13,8 @@ them: everything between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU)
 |---|---|
 | `src/fp_mul.v` | passes 2312 vectors against `kiln.hwmath.mul` |
 | `src/fp_div.v` | passes 2168 vectors against `kiln.hwmath.div` (normals, near-ties, subnormals, underflow, overflow, powers of two, real activation ratios) |
-| `src/qmv.v` + `src/llm_accel.v` | passes 145 rows bit-exactly against `kiln.quant.matvec_exact` (1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
-| build | sky130A at 50 MHz: see [Signoff](#signoff) |
+| `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
+| build | sky130A at 20 MHz: see [Signoff](#signoff) |
 
 ## What the chip computes
 
@@ -113,7 +113,7 @@ is a one-shot demo; a real host interface (UART or SPI feeding the weight stream
 
 ## Signoff
 
-Built with `kiln call build '{"project":"llm-accel","until":"bitstream"}'` at `clock_mhz` 50 on
+Built with `kiln call build '{"project":"llm-accel","until":"bitstream"}'` at `clock_mhz` 20 on
 sky130A, `FP_CORE_UTIL` 30, no macros.
 
 | | |
@@ -121,12 +121,12 @@ sky130A, `FP_CORE_UTIL` 30, no macros.
 | Clock | 20 MHz (50 ns period), `clock_mhz` 20 |
 | Die / core | 764.54 x 775.26 um (0.593 mm^2) / 0.568 mm^2, 39.3% utilization |
 | Standard cells | 27,086 (1,863 sequential), 222,871 um^2 of cell area |
-| Power (nom_tt_025C_1v80) | 9.81 mW total: 5.99 mW internal, 3.83 mW switching, 0.58 uW leakage |
+| Power (nom_tt_025C_1v80) | 8.38 mW total: 5.24 mW internal, 3.14 mW switching, 0.36 uW leakage (9.81 mW at max_ff_n40C_1v95, the worst corner) |
 | Setup | WNS 0 (met) at all nine corners; worst slack +5.05 ns (max_ss_100C_1v60), +28.43 ns (max_tt), +32.75 ns (max_ff) |
 | Hold | WHS 0 (met) at all nine corners; worst slack +0.110 ns (min_ff_n40C_1v95), +0.93 ns (max_ss) |
 | DRC | Magic 0, KLayout 0, router 0 |
 | LVS | 0 errors, 0 unmatched devices, nets or pins |
-| Antenna | 0 violating nets, 0 violating pins, 18 diodes inserted |
+| Antenna | 0 violating nets, 0 violating pins, 21 antenna cells inserted |
 | Slew / cap / fanout | 4310 / 17 / 25 violations at max_ss_100C_1v60 (289 / 0 / 25 at nom_tt, 92 / 0 / 25 at max_ff) |
 
 The GDSII is `build/librelane/runs/run/final/gds/`. Gate-level simulation of that routed netlist
