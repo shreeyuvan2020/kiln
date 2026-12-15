@@ -84,18 +84,28 @@ shifts, so dropping any barrel stage changes one of those rows.
 
 ## The model stage check
 
-`work/llm-accel` is a kiln project built from `mini32.gguf` (32-wide, one layer, Q8_0). The testbench
 `tb/tb_stage.v` streams layer 0's `attn_q` weights against the Q8_0-quantised attention norm and dumps
-the results:
+2 positions x 32 rows for `compare_vectors`. The model is generated, not downloaded: `make_mini32.py`
+writes a 32-wide one-layer llama with Q8_0 weights (random, fixed seed) and a synthetic 512-token
+vocabulary, so the check reproduces from a clean clone. Its tensors are byte-identical to the model
+the numbers below were taken from.
 
+    export KILN_WORKSPACE=$PWD/work LIBRELANE_DIR=/path/to/librelane
+    python examples/llm-accelerator/make_mini32.py work/mini32.gguf
     kiln call project_init '{"project":"llm-accel","toolchain":"asic","part":"sky130A","top":"llm_accel","template":"empty"}'
-    kiln call make_test_vectors '{"project":"llm-accel","model":"llm/mini32.gguf","tokens":[1,150],"n_generate":0,"layers":[0],"activations":"q8_0"}'
-    kiln call simulate '{"project":"llm-accel"}'
+    cp examples/llm-accelerator/src/qmv.v examples/llm-accelerator/src/llm_accel.v work/llm-accel/src/
+    cp examples/llm-accelerator/tb/tb_stage.v work/llm-accel/tb/
+    kiln call make_test_vectors '{"project":"llm-accel","model":"mini32.gguf","tokens":[1,150],"n_generate":0,"layers":[0],"activations":"q8_0"}'
+    kiln call simulate '{"project":"llm-accel","timeout_seconds":300}'
     kiln call compare_vectors '{"project":"llm-accel","actual_dir":"build/sim"}'
 
-`simulate` prints `PASS dumped 2 x 32 q_proj results` and `compare_vectors` answers
-`"stages_passed": 1, "rel_err": 0.0` for `L0.q_proj`: both positions, all 32 rows, bit-identical to
-the reference. Every other stage is `stages_missing` because the chip does not compute them.
+`make_test_vectors` reports 18 stages and 8 matmuls; `simulate` answers `"verdict": "pass"` with
+`PASS dumped 2 x 32 q_proj results`; `compare_vectors` answers `"stages_passed": 1, "rel_err": 0.0`
+for `L0.q_proj`, with `"stages_missing": 17` because the chip does not compute the other stages. The
+dump starts with `bf6766e2`, which is also the value the FPGA wrapper's testbench checks.
+
+The dump goes to `build/sim` rather than `build/sim/dump` because `simulate` recreates `build/sim` and
+`$fopen` cannot create the missing subdirectory, so `compare_vectors` needs `actual_dir="build/sim"`.
 
 ## Running it on an FPGA
 
@@ -128,6 +138,11 @@ sky130A, `FP_CORE_UTIL` 30, no macros.
 | LVS | 0 errors, 0 unmatched devices, nets or pins |
 | Antenna | 0 violating nets, 0 violating pins, 21 antenna cells inserted |
 | Slew / cap / fanout | 4310 / 17 / 25 violations at max_ss_100C_1v60 (289 / 0 / 25 at nom_tt, 92 / 0 / 25 at max_ff) |
+
+`power__total` in `metrics.json` is a single corner, not a summary: in this run it is
+max_ff_n40C_1v95 (9.812 mW), while the table's 8.38 mW is nom_tt from
+`<sta-step>/nom_tt_025C_1v80/power.rpt`. Never quote it as "the" power without naming the corner;
+reading it as a nom_tt figure is what produced the 9.81 mW error above.
 
 The GDSII is `build/librelane/runs/run/final/gds/`. Gate-level simulation of that routed netlist
 (`simulate(gate_level="functional")`) reproduces the same `L0.q_proj` values, `rel_err 0.0`.
