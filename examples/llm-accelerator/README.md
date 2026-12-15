@@ -7,8 +7,9 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 **Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
 The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
-residual vector added to it. `fp_mul` and `fp_div` are verified but not yet on the die; everything else
-between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU) is still host work.
+residual vector added to it. `src/rmsnorm.v` computes the layer's RMSNorm as a verified unit, and
+`fp_mul` and `fp_div` are verified but not yet on the die; RoPE, attention, softmax and SwiGLU are still
+host work.
 
 | Unit | State |
 |---|---|
@@ -17,6 +18,7 @@ between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU) is still host wo
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
 | build | sky130A at 20 MHz: see [Signoff](#signoff) |
 
 ## What the chip computes
@@ -47,8 +49,9 @@ The residual vector is 32 float32 words with its own write port; `r_sel` names t
 row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain matvec is a residual
 buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
-Not on chip, and not computed by this design: RMSNorm, RoPE, attention, softmax, SwiGLU, the embedding
-table, the token loop, and any weight storage. Q4_0 is not implemented (Q8_0 only). The accumulator is
+Not on chip, and not computed by this design: RoPE, attention, softmax, SwiGLU, the embedding table, the
+token loop, and any weight storage. RMSNorm is a verified unit (`src/rmsnorm.v`) but the chip top does
+not instantiate it yet. Q4_0 is not implemented (Q8_0 only). The accumulator is
 64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
 that, and `check_qmv.py` asserts its vectors stay inside.
 
@@ -72,6 +75,7 @@ test underflow before overflow for the same reason.
     python examples/llm-accelerator/check_fp_mul.py [rtl-file]
     python examples/llm-accelerator/check_fp_div.py [rtl-file]
     python examples/llm-accelerator/check_fp_add.py [rtl-file]
+    python examples/llm-accelerator/check_rmsnorm.py [src-dir]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -90,6 +94,11 @@ that are easy to miss:
 
 `check_qmv.py` also walks the normaliser: four sums of 15, 14, 12 and 7 bits need 49, 50, 52 and 57
 shifts, so dropping any barrel stage changes one of those rows.
+
+`check_rmsnorm.py` catches a reciprocal square root that stops at the seed (1.7e-3) and a dropped
+epsilon (2.1e17 on a row whose sum of squares underflows). It does not distinguish three Newton
+iterations from four: both are converged, at 3.1e-7 and 2.8e-7, which is why the threshold is 1e-6
+rather than an exact match.
 
 `check_fp_add.py` catches four mistakes, each with the vectors that found it: round-half-up (36
 vectors), a dropped barrel stage in the normaliser (744), flushing a result that is not below 2^-126
@@ -118,6 +127,15 @@ the numbers below were taken from.
 `PASS dumped 2 x 32 q_proj results`; `compare_vectors` answers `"stages_passed": 1, "rel_err": 0.0`
 for `L0.q_proj`, with `"stages_missing": 17` because the chip does not compute the other stages. The
 dump starts with `bf6766e2`, which is also the value the FPGA wrapper's testbench checks.
+
+The norm stage runs the same way, with `tb/tb_rmsnorm_stage.v` as `sim_top` (`tb_norm`) and
+`gen_norm.py` writing the model's norm weights, which `make_test_vectors` does not emit:
+
+    python examples/llm-accelerator/gen_norm.py work/mini32.gguf work/llm-accel/vectors 0
+    cp examples/llm-accelerator/src/rmsnorm.v work/llm-accel/src/
+    cp examples/llm-accelerator/tb/tb_rmsnorm_stage.v work/llm-accel/tb/
+    kiln call simulate '{"project":"llm-accel","top":"tb_norm","timeout_seconds":300}'
+    kiln call compare_vectors '{"project":"llm-accel","actual_dir":"build/sim"}'
 
 The dump goes to `build/sim` rather than `build/sim/dump` because `simulate` recreates `build/sim` and
 `$fopen` cannot create the missing subdirectory, so `compare_vectors` needs `actual_dir="build/sim"`.
@@ -232,8 +250,7 @@ Two details cost real time and are worth keeping:
 
 ## Next
 
-1. RMSNorm: `fp_mul` for the sum of squares, `fp_add` to accumulate it, `fp_div` for the reciprocal
-   square root by Newton iteration, then the per-channel weight.
+1. Wire `rmsnorm.v` into the chip top and rebuild, so the signoff covers it.
 2. RoPE and softmax: sin/cos and exp tables are the cheap version; the accurate version needs more
    float units.
 3. Integrate the adder into the chip top and rebuild, so the signoff covers it.

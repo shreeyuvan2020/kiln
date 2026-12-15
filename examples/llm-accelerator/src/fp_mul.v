@@ -9,28 +9,20 @@
 // and the sticky is the rest. A carry out of the rounded mantissa (qr[24]) bumps the exponent and
 // leaves a zero mantissa. Underflow is tested before overflow: a result below 2^-126 is flushed to
 // zero whatever its size, and a negative exponent must not reach the unsigned >= 255 overflow test.
-module fp_mul (
-    input  wire        clk,
-    input  wire        rst,
+// Combinational core: the same arithmetic as the second stage of fp_mul, without the pipeline
+// registers, so a control FSM can sequence one operation per cycle (rmsnorm.v).
+module fp_mul_core (
     input  wire [31:0] a,
     input  wire [31:0] b,
-    output reg  [31:0] y
+    output wire [31:0] y
 );
     localparam [31:0] MAXF = 32'h7f7fffff;
-    reg  [23:0] ma, mb;
-    reg  signed [11:0] e;       // ea + eb - 127, signed: negative values must not reach the >= 255 test
-    reg         sgn, z;
+    wire [23:0] ma = {1'b1, a[22:0]};
+    wire [23:0] mb = {1'b1, b[22:0]};
+    wire signed [11:0] e = {2'b00, a[30:23]} + {2'b00, b[30:23]} - 12'sd127;
+    wire sgn = a[31] ^ b[31];
+    wire z   = (a[30:23] == 0) | (b[30:23] == 0);   // a subnormal input reads as zero (hwmath canon)
 
-    // stage 1: decode
-    always @(posedge clk) begin
-        ma  <= {1'b1, a[22:0]};
-        mb  <= {1'b1, b[22:0]};
-        e   <= {2'b00, a[30:23]} + {2'b00, b[30:23]} - 12'sd127;
-        sgn <= a[31] ^ b[31];
-        z   <= (a[30:23] == 0) | (b[30:23] == 0);   // a subnormal input reads as zero (hwmath canon)
-    end
-
-    // stage 2: multiply and round, then write
     wire [47:0] p   = ma * mb;
     wire        top = p[47];
     wire [23:0] m24 = top ? p[47:24] : p[46:23];
@@ -40,14 +32,26 @@ module fp_mul (
     wire signed [12:0] ex = {e[11], e} + {12'd0, top} + {12'd0, qr[24]};
     wire [22:0] mf  = qr[22:0] & {23{~qr[24]}};               // a carry leaves a zero mantissa
 
+    assign y = z              ? 32'd0
+             : (ex <= 13'sd0) ? 32'd0                         // below 2^-126: flushed (before overflow)
+             : (ex >= 13'd255) ? {sgn, MAXF[30:0]}            // overflow: saturated
+             : {sgn, ex[7:0], mf};
+endmodule
+
+module fp_mul (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [31:0] a,
+    input  wire [31:0] b,
+    output reg  [31:0] y
+);
+    // stage 1: decode (register the operands), stage 2: multiply and round, then write
+    reg [31:0] ar, br;
+    wire [31:0] cy;
+    fp_mul_core u_core (.a(ar), .b(br), .y(cy));
     always @(posedge clk) begin
-        if (z)
-            y <= 32'd0;
-        else if (ex < 0 || ex == 13'd0)
-            y <= 32'd0;                                     // below 2^-126: flushed (before overflow)
-        else if (ex >= 13'd255)
-            y <= {sgn, MAXF[30:0]};                         // overflow: saturated
-        else
-            y <= {sgn, ex[7:0], mf};
+        ar <= a;
+        br <= b;
+        y  <= cy;
     end
 endmodule
