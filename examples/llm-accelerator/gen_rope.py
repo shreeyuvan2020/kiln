@@ -27,14 +27,15 @@ def main() -> int:
     model, out = GGUFModel(Path(sys.argv[1])), Path(sys.argv[2])
     hp = model.hparams
     n_pos = int(sys.argv[3]) if len(sys.argv) > 3 else 2
-    cos, sin = hm.rope_tables(n_pos, hp.n_rot, hp.rope_base)
-    write_hex(out / "rope_cos.hex", cos)
-    write_hex(out / "rope_sin.hex", sin)
     print(f"n_embd {hp.n_embd}, n_head {hp.n_head}, n_rot {hp.n_rot}, base {hp.rope_base:g}, "
           f"{n_pos} positions")
     if hp.n_embd != 32 or hp.n_rot != 16:
         print(f"warning: rope.v is 2 heads x 16 dims (32 values); these tables are for a "
               f"{hp.n_embd}-wide model, so the stage check will not reproduce")
+    out.mkdir(parents=True, exist_ok=True)
+    cos, sin = hm.rope_tables(n_pos, hp.n_rot, hp.rope_base)
+    write_hex(out / "rope_cos.hex", cos)
+    write_hex(out / "rope_sin.hex", sin)
     return 0
 
 
