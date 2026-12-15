@@ -4,50 +4,145 @@ The arithmetic of a llama layer, built as an ASIC on sky130A through kiln's Libr
 is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=...)` sizes it, and
 `make_test_vectors` plus `compare_vectors` give the per-stage reference the design has to match.
 
-**Status: one unit of the datapath exists.** `src/fp_mul.v` is verified; the divider, the Q8_0
-matrix-vector unit, the layer state machine and the chip-level RTL are not written. Nothing has been
-built with LibreLane, so there is no area, power, timing, DRC or LVS figure for any of it.
+**Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
+row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
+The float32 units (`src/fp_mul.v`, `src/fp_div.v`) are verified as well, but the chip does not use
+them: everything between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU) is still host work.
 
 | Unit | State |
 |---|---|
-| `src/fp_mul.v` | passes 2312 vectors against `kiln.hwmath.mul` (normals, exact ties, subnormals, underflow, overflow, powers of two) |
-| divider | not written |
-| Q8_0 matrix-vector | not written; its target is `kiln.quant.matvec_exact` |
-| layer / system | not written |
+| `src/fp_mul.v` | passes 2312 vectors against `kiln.hwmath.mul` |
+| `src/fp_div.v` | passes 2168 vectors against `kiln.hwmath.div` (normals, near-ties, subnormals, underflow, overflow, powers of two, real activation ratios) |
+| `src/qmv.v` + `src/llm_accel.v` | passes 145 rows bit-exactly against `kiln.quant.matvec_exact` (1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
+| build | sky130A at 50 MHz: see [Signoff](#signoff) |
+
+## What the chip computes
+
+One row of a Q8_0 matrix-vector per weight stream:
+
+    y = sum_b sumi_b * Mw_b * Ma_b * 2^(Ew_b + Ea_b - 2),   y = round_f32(acc * 2^-48)
+
+which is `kiln.quant.matvec_exact` exactly: integer block dot products, the fp16 scale product, an
+exact wide accumulator, and one round-to-nearest-even at the end. The result is bit-identical to the
+reference, not "close".
+
+On chip: the activation vector, up to five Q8_0 blocks of 32 int8 (160 values) plus five fp16 scales.
+Streamed: the weights, five beats per 32-weight block — the first beat carries the block's fp16 scale
+in `w_data[15:0]` with `w_scale` set, the next four carry eight int8 each (element j at
+`w_data[8j +: 8]`) — and the beat with `w_last` ends the row. The port is ready/valid (`w_ready`), so a
+host holds each beat until the engine takes it.
+
+The arithmetic is pipelined so that no stage carries two multipliers: the scale beat multiplies the
+two fp16 mantissas, the four weight beats accumulate the integer block sum, then two fold cycles
+compute `psum*mwm` and add it into the accumulator, and two cycles normalise and round. A row of nblk
+blocks costs `7*nblk + 2` cycles: at 20 MHz a one-block row is 9 cycles (2.2 M rows/s), 32 weights per
+9 cycles is 71 MMAC/s, and the weight port peaks at 8 B/cycle (160 MB/s). Unpipelined, the
+`psum*Mw*Ma*2^sh`-into-accumulator chain measured 54 ns in sky130A and set the clock near 12 MHz.
+
+Not on chip, and not computed by this design: RMSNorm, RoPE, attention, softmax, SwiGLU, the embedding
+table, the token loop, and any weight storage. Q4_0 is not implemented (Q8_0 only). The accumulator is
+64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
+that, and `check_qmv.py` asserts its vectors stay inside.
+
+Weights are streamed rather than stored because the sky130A OpenRAM macros disable Magic DRC and Netgen
+LVS in the flow (`results.signoff.not_run`). A weight store would buy tokens/s and cost the signoff.
 
 ## The float32 convention
 
-Every unit has to agree with `src/kiln/hwmath.py`, which is what the golden vectors and the hardware
-both mean by float32: subnormal operands read as zero, a result below 2^-126 flushes to +0, overflow
-saturates to +-FLT_MAX, and every zero is +0. Rounding is to nearest, ties to even.
+Every float unit has to agree with `src/kiln/hwmath.py`, which is what the golden vectors and the
+hardware both mean by float32: subnormal operands read as zero, a result below 2^-126 flushes to +0,
+overflow saturates to +-FLT_MAX, and every zero is +0. Rounding is to nearest, ties to even.
 
 That convention matters for the exponent. A sum of biased exponents is negative for most pairs of
 normal inputs, so it has to be held in a signed register and compared as signed. An 11-bit unsigned
 exponent wraps a negative sum to a value above 255 and sends it down the overflow path, which looks
-like a saturation bug in the datapath rather than an exponent-width bug. `fp_mul.v` tests underflow
-before overflow for the same reason.
+like a saturation bug in the datapath rather than an exponent-width bug. `fp_mul.v` and `fp_div.v` both
+test underflow before overflow for the same reason.
 
 ## Checking a unit
 
     python examples/llm-accelerator/check_fp_mul.py [rtl-file]
+    python examples/llm-accelerator/check_fp_div.py [rtl-file]
+    python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
-It builds a vector set from a fixed seed, writes the expected results with `kiln.hwmath`, runs Icarus,
-and requires exactly one pipeline offset to match every vector. Needs `iverilog` on `PATH` (LibreLane's
-nix shell provides it) and kiln importable.
+Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
+compares. Needs `iverilog` on `PATH` (LibreLane's nix shell provides it) and kiln importable.
 
-The vector set is the point: random pairs alone do not catch a rounding bug. The exact ties, the
-subnormal pairs (`0x92000000 x 0x8a800000`, whose product is far below the smallest float32 and must
-be 0), and the overflow pairs are what discriminate. As a control, the pre-fix version of the
-multiplier fails this check on its first five vectors.
+The vector set is the point, and each file says which mistakes its vectors are built to catch. Two
+that are easy to miss:
 
-The reported offset is the harness's own: a vector driven before an edge has its product after the
-next one, so the multiplier is two stages deep but the dump offset is one.
+* An exact tie cannot happen in float32 division of two normal operands: it would need a 25-bit odd
+  significand `m` with `A = m*B` and both significands below 2^24. So `check_fp_div.py` aims at a
+  halfway target and rounds the dividend instead, which lands within one ulp of the tie.
+* A tie *can* happen in the block product, and only a directed vector finds it: 97 x 257 x 673 is
+  exactly 2^24+1, so two subnormal fp16 scales and a block sum of 97 make the accumulator a tie whose
+  kept mantissa is even. `check_qmv.py` includes it; a round-half-up unit returns one ulp more and no
+  random vector set would notice.
+
+`check_qmv.py` also walks the normaliser: four sums of 15, 14, 12 and 7 bits need 49, 50, 52 and 57
+shifts, so dropping any barrel stage changes one of those rows.
+
+## The model stage check
+
+`work/llm-accel` is a kiln project built from `mini32.gguf` (32-wide, one layer, Q8_0). The testbench
+`tb/tb_stage.v` streams layer 0's `attn_q` weights against the Q8_0-quantised attention norm and dumps
+the results:
+
+    kiln call project_init '{"project":"llm-accel","toolchain":"asic","part":"sky130A","top":"llm_accel","template":"empty"}'
+    kiln call make_test_vectors '{"project":"llm-accel","model":"llm/mini32.gguf","tokens":[1,150],"n_generate":0,"layers":[0],"activations":"q8_0"}'
+    kiln call simulate '{"project":"llm-accel"}'
+    kiln call compare_vectors '{"project":"llm-accel","actual_dir":"build/sim"}'
+
+`simulate` prints `PASS dumped 2 x 32 q_proj results` and `compare_vectors` answers
+`"stages_passed": 1, "rel_err": 0.0` for `L0.q_proj`: both positions, all 32 rows, bit-identical to
+the reference. Every other stage is `stages_missing` because the chip does not compute them.
+
+## Running it on an FPGA
+
+`fpga/fpga_top.v` is a bring-up wrapper for the same RTL: constant ROMs hold one Q8_0 row of weights and
+one activation vector, and a `go` pulse runs the whole protocol and latches the result on `y`, with
+`done`/`busy` handshakes. `fpga/tb_fpga.v` checks it against `32'hbf6766e2`, the reference value for
+row 0 of `L0.q_proj`, and prints PASS after 34 cycles.
+
+    iverilog -g2012 -o sim src/qmv.v src/llm_accel.v fpga/fpga_top.v fpga/tb_fpga.v && ./sim
+
+The same four files are a kiln project with `toolchain` `ecp5` (or `vivado`), top `fpga_top`; its
+simulation passes with `kiln call simulate`. No bitstream is generated in this orb: nextpnr is not
+installed and there is no Vivado, so `build` for the FPGA project was not run. On a board the wrapper
+is a one-shot demo; a real host interface (UART or SPI feeding the weight stream) is the next step.
+
+## Signoff
+
+Built with `kiln call build '{"project":"llm-accel","until":"bitstream"}'` at `clock_mhz` 50 on
+sky130A, `FP_CORE_UTIL` 30, no macros.
+
+| | |
+|---|---|
+| Clock | 20 MHz (50 ns period), `clock_mhz` 20 |
+| Die / core | 764.54 x 775.26 um (0.593 mm^2) / 0.568 mm^2, 39.3% utilization |
+| Standard cells | 27,086 (1,863 sequential), 222,871 um^2 of cell area |
+| Power (nom_tt_025C_1v80) | 9.81 mW total: 5.99 mW internal, 3.83 mW switching, 0.58 uW leakage |
+| Setup | WNS 0 (met) at all nine corners; worst slack +5.05 ns (max_ss_100C_1v60), +28.43 ns (max_tt), +32.75 ns (max_ff) |
+| Hold | WHS 0 (met) at all nine corners; worst slack +0.110 ns (min_ff_n40C_1v95), +0.93 ns (max_ss) |
+| DRC | Magic 0, KLayout 0, router 0 |
+| LVS | 0 errors, 0 unmatched devices, nets or pins |
+| Antenna | 0 violating nets, 0 violating pins, 18 diodes inserted |
+| Slew / cap / fanout | 4310 / 17 / 25 violations at max_ss_100C_1v60 (289 / 0 / 25 at nom_tt, 92 / 0 / 25 at max_ff) |
+
+The GDSII is `build/librelane/runs/run/final/gds/`. Gate-level simulation of that routed netlist
+(`simulate(gate_level="functional")`) reproduces the same `L0.q_proj` values, `rel_err 0.0`.
+
+`shuttle_check` against `chipignite/user_project_wrapper` passes the pdk, flow, gds, signoff (DRC /
+LVS / antenna) and timing checks. It fails `die_size` and `top_module`: the check wants exactly the
+wrapper's 2920 x 3520 um die named `user_project_wrapper`, and this is a pin-level design 0.593 mm^2 in
+area, well inside the slot but not packaged as a Caravel user project (which also needs the fixed
+38-GPIO pinout and a pad ring).
+
 
 ## Next
 
-1. A divider with the same rounding, checked the same way.
-2. The Q8_0 matrix-vector unit against `quant.matvec_exact`: integer block dot products, one float32
-   round at the end.
-3. The layer: RMSNorm, RoPE, softmax, SwiGLU on the float units, checked stage by stage with
-   `compare_vectors`.
-4. `build(until="bitstream")` and `shuttle_check`.
+1. RMSNorm and the residual adds: they need an adder, and `fp_mul`/`fp_div` are already there for the
+   reciprocal square root.
+2. RoPE and softmax: sin/cos and exp tables are the cheap version; the accurate version needs more
+   float units.
+3. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
