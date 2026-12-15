@@ -24,6 +24,7 @@ def main() -> int:
         print(__doc__)
         return 2
     model, out = GGUFModel(Path(sys.argv[1])), Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
     layers = [int(a) for a in sys.argv[3:]] or list(range(model.hparams.n_layer))
     for layer in layers:
         for kind in ("attn_norm", "ffn_norm"):

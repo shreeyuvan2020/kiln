@@ -7,9 +7,10 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 **Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
 The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
-residual vector added to it. `src/rmsnorm.v`, `src/rope.v` and `src/fp_exp.v` compute the layer's norm,
-rotary embedding and exponential as verified units, and `fp_mul` and `fp_div` are verified but not yet on
-the die; attention, softmax and SwiGLU are still host work.
+residual vector added to it. `src/rmsnorm.v`, `src/rope.v`, `src/fp_exp.v` and `src/softmax.v` compute
+the layer's norm, rotary embedding, exponential and softmax as verified units, and `fp_mul` and `fp_div`
+are verified but not yet on the die; attention's probability-times-value step and SwiGLU are still host
+work.
 
 | Unit | State |
 |---|---|
@@ -18,6 +19,7 @@ the die; attention, softmax and SwiGLU are still host work.
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/softmax.v` | bit-exact on 80 cases (1 to 16 scores, each with attention-like, wide, all-equal, one-dominant and far-negative distributions) against max, `hwmath.exp`, `dot8` and `hwmath.div` in the reference's order |
 | `src/fp_exp.v` | bit-exact on 1217 values against `kiln.hwmath.exp`, which is a fixed float32 sequence this unit repeats operation for operation (softmax arguments, the whole unclamped range, random bit patterns, both clamp boundaries) |
 | `src/rope.v` | bit-exact on 299 rows against `kiln.hwmath.rope` (the model's own tables, random angles, magnitudes from 1e-30 to 1e30); `compare_vectors` reports `L0.q_rope` rel_err 0 on mini32 |
 | `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
@@ -56,9 +58,9 @@ The residual vector is 32 float32 words with its own write port; `r_sel` names t
 row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain matvec is a residual
 buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
-Not on chip, and not computed by this design: attention, softmax, SwiGLU, the embedding table, the token
-loop, and any weight storage. RMSNorm and RoPE are verified units (`src/rmsnorm.v`, `src/rope.v`) but
-the chip top does not instantiate them yet. Q4_0 is not implemented (Q8_0 only). The accumulator is
+Not on chip, and not computed by this design: the probability-times-value matvec that finishes attention,
+SwiGLU, the embedding table, the token loop, and any weight storage. RMSNorm, RoPE, exp and softmax are
+verified units but the chip top does not instantiate them yet. Q4_0 is not implemented (Q8_0 only). The accumulator is
 64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
 that, and `check_qmv.py` asserts its vectors stay inside.
 
@@ -85,6 +87,7 @@ test underflow before overflow for the same reason.
     python examples/llm-accelerator/check_rmsnorm.py [src-dir]
     python examples/llm-accelerator/check_rope.py [src-dir]
     python examples/llm-accelerator/check_exp.py [src-dir]
+    python examples/llm-accelerator/check_softmax.py [src-dir]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -113,6 +116,11 @@ rather than an exact match.
 values) and truncating instead of flooring `x*log2e + 0.5` (377). Dropping the `x < LO` clamp changes
 nothing in its 1217 values: the exponent scale already flushes those results to zero, so the clamp is
 defensive rather than load-bearing.
+
+`check_softmax.py` expects exact matches and catches a missing max pass (240 values, up to 4.5e12), a
+denominator that drops the second lane term (352 values), and the divide's operands swapped (623 values).
+Its first version also caught an index reuse: the output pass started from the divide's final index and
+wrote one element from an unwritten slot.
 
 `check_rope.py` expects exact matches, because the unit repeats the reference's operations, and catches
 three sign and index mistakes: adding `x1*sin` where it should subtract it (6.9e3), multiplying by
@@ -277,7 +285,7 @@ Two details cost real time and are worth keeping:
 ## Next
 
 1. Wire `rmsnorm.v` and `rope.v` into the chip top and rebuild, so the signoff covers it.
-2. Softmax and attention: `fp_exp` is in place, so what is left is the running max, the sum and the
-   reciprocal, then the probability-times-value matvec.
+2. Attention's last step: the probability-times-value matvec, which needs the scores and probabilities
+   from `softmax.v` plus a streamed value row per key.
 3. Integrate the adder into the chip top and rebuild, so the signoff covers it.
 4. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
