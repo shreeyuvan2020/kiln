@@ -73,6 +73,7 @@ def main():
         bad = np.nonzero(got != exp)[0]
         bad_total += len(bad)
         rel = np.abs(got.view(np.float32) - exp.view(np.float32)) / np.maximum(np.abs(exp.view(np.float32)), 1e-30)
+        rel = np.where(np.isnan(rel), np.inf, rel)   # a sentinel word must not read as zero error
         if float(rel.max()) > worst[0]:
             worst = (float(rel.max()), n)
         if len(bad):

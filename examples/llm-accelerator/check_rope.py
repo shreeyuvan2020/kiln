@@ -88,6 +88,7 @@ def main():
             print(f"case {n}: got {len(y)} outputs, expected 32")
             return 1
         err = np.abs(y - want) / np.maximum(np.abs(want), 1e-30)
+        err = np.where(np.isnan(err), np.inf, err)
         e = float(err.max())
         if e > worst:
             worst, worst_case = e, (n, int(err.argmax()), float(y[err.argmax()]), float(want[err.argmax()]))

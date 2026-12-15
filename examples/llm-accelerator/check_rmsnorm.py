@@ -92,6 +92,7 @@ def main():
         # relative error on the values that are not zero, absolute where they are
         denom = np.maximum(np.abs(want), 1e-30)
         err = np.abs(y - want) / denom
+        err = np.where(np.isnan(err), np.inf, err)
         e = float(err.max())
         if e > worst:
             worst, worst_case = e, (n, int(err.argmax()), float(y[err.argmax()]), float(want[err.argmax()]))
