@@ -13,6 +13,16 @@ from pathlib import Path
 
 import numpy as np
 
+def words(path):
+    """Hex words from a dump; x/z (a DUT that overflowed) become a sentinel so the count survives."""
+    out = []
+    for s in Path(path).read_text().split():
+        try:
+            out.append(int(s, 16))
+        except ValueError:
+            out.append(0xFFFFFFFF)
+    return np.array(out, dtype=np.uint32)
+
 from kiln import hwmath as hm
 
 HERE = Path(__file__).parent
@@ -74,7 +84,7 @@ def main():
              f"+e={tmp}/e.hex", f"+y={tmp}/y.hex"],
             check=True, capture_output=True,
         )
-        y = np.array([int(s, 16) for s in (tmp / "y.hex").read_text().split()], dtype=np.uint32).view(np.float32)
+        y = words(tmp / "y.hex").view(np.float32)
         want = hm.rmsnorm(x, w, EPS).astype(np.float32)
         if len(y) != 32:
             print(f"case {n}: got {len(y)} outputs, expected 32")

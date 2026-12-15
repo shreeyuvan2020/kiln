@@ -13,6 +13,16 @@ from pathlib import Path
 
 import numpy as np
 
+def words(path):
+    """Hex words from a dump; x/z (a DUT that overflowed) become a sentinel so the count survives."""
+    out = []
+    for s in Path(path).read_text().split():
+        try:
+            out.append(int(s, 16))
+        except ValueError:
+            out.append(0xFFFFFFFF)
+    return np.array(out, dtype=np.uint32)
+
 from kiln import hwmath as hm
 
 HERE = Path(__file__).parent
@@ -55,7 +65,7 @@ def main():
                 f.write("%08x\n" % int(np.float32(v).view(np.uint32)))
         subprocess.run(["vvp", str(tmp / "tb.vvp"), f"+s={tmp}/s.hex", f"+n={len(sc)}", f"+p={tmp}/p.hex"],
                        check=True, capture_output=True)
-        got = np.array([int(s, 16) for s in (tmp / "p.hex").read_text().split()], dtype=np.uint32)
+        got = words(tmp / "p.hex")
         exp = want(sc).view(np.uint32)
         if len(got) != len(sc):
             print(f"case {n}: got {len(got)} outputs, expected {len(sc)}")
