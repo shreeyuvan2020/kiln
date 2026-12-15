@@ -167,16 +167,17 @@ sky130A, `FP_CORE_UTIL` 30, no macros.
 | Slew / cap / fanout | 5877 / 20 / 46 violations at max_ss_100C_1v60 (445 / 4 / 46 at nom_tt, and 4 cap at max_ff) |
 
 `power__total` in `metrics.json` is a single corner, not a summary: in this run it is
-max_ff_n40C_1v95 (9.812 mW), while the table's 8.38 mW is nom_tt from
+max_ff_n40C_1v95 (13.70 mW), while the table's 11.66 mW is nom_tt from
 `<sta-step>/nom_tt_025C_1v80/power.rpt`. Never quote it as "the" power without naming the corner;
-reading it as a nom_tt figure is what produced the 9.81 mW error above.
+reading it as a nom_tt figure is how an earlier version of this table reported the fast corner as the
+typical one.
 
 The GDSII is `build/librelane/runs/run/final/gds/`. Gate-level simulation of that routed netlist
 (`simulate(gate_level="functional")`) reproduces the same `L0.q_proj` values, `rel_err 0.0`.
 
 `shuttle_check` against `chipignite/user_project_wrapper` passes the pdk, flow, gds, signoff (DRC /
 LVS / antenna) and timing checks. It fails `die_size` and `top_module`: the check wants exactly the
-wrapper's 2920 x 3520 um die named `user_project_wrapper`, and this is a pin-level design 0.593 mm^2 in
+wrapper's 2920 x 3520 um die named `user_project_wrapper`, and this is a pin-level design 0.787 mm^2 in
 area, well inside the slot but not packaged as a Caravel user project (which also needs the fixed
 38-GPIO pinout and a pad ring).
 
