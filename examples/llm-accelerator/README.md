@@ -148,6 +148,26 @@ No bitstream is generated in this orb: nextpnr is not installed and there is no 
 the FPGA project was not run. On a board the wrapper is a one-shot demo; a real host interface (UART or
 SPI feeding the weight stream) is the next step.
 
+## Streaming weights over a UART
+
+`fpga/uart_top.v` replaces the ROM wrapper's fixed weight row with a serial port: an 8N1 receiver
+(`CLKS_PER_BIT` 434 is 115200 baud at 50 MHz), the same fixed activation vector, and the result on
+`y`/`done` for LEDs.
+
+    'AA'                    start a row
+    <flags><8 data bytes>   one weight beat, five per block: bit 0 of flags = w_scale, bit 1 = w_last,
+                            data LSB first
+
+`fpga/tb_uart.v` bit-bangs one row of mini32's `attn_q` over the line and checks the result:
+
+    kiln call simulate '{"project":"llm-accel-uart","timeout_seconds":300}'
+
+which answers `"verdict": "pass"` with `PASS y = bf6766e2 over UART`. With the receiver in, the design
+is 4,850 LUT4 and 2,182 flip-flops on ECP5, about the same as the ROM wrapper.
+
+Not there yet: no transmitter, so results leave on pins rather than back over the wire, and the
+activation vector is still a ROM, so this streams weights for one position only.
+
 ## Signoff
 
 Built with `kiln call build '{"project":"llm-accel","until":"bitstream"}'` at `clock_mhz` 20 on
