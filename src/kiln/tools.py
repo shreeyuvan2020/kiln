@@ -549,10 +549,12 @@ def simulate(
 
 @tool
 def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
-    """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'impl' (place & route), 'bitstream'.
+    """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'cts', 'impl' (place & route), 'bitstream'.
 
     Vivado, or yosys + nextpnr + the packer with an open-source toolchain. With 'asic' (LibreLane): 'rtl' =
-    lint, 'synth' = Yosys, 'impl' = place, route and timing analysis on all corners, 'bitstream' = the whole flow
+    lint, 'synth' = Yosys, 'cts' = clock tree and the post-CTS timing report (catch a clock that is too fast
+    before routing and signoff spend the time), 'impl' = place, route and timing analysis on all corners,
+    'bitstream' = the whole flow
     (DRC, LVS, antenna: signed-off GDSII in build/librelane/runs/run/final/, with a layout image in render/; with SRAM
     `macros` the flow ends at KLayout's GDS and render, and DRC / LVS are not run);
     its results are area, timing (wns_ns setup, whs_ns hold, per corner), power and signoff. Returns errors/warnings with

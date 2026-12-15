@@ -28,11 +28,14 @@ from typing import Any
 from .config import Project, SourceSet, ToolError
 from .jobs import Step
 
-STAGES = ("rtl", "synth", "impl", "bitstream")
+STAGES = ("rtl", "synth", "cts", "impl", "bitstream")
 RUN_TAG = "run"
-# `--to` step per stage: rtl = lint checked, synth = netlist checked, impl = routed and timed (parasitics
-# extracted), bitstream = the whole flow, i.e. signed-off GDSII.
-_TO = {"rtl": "Checker.LintErrors", "synth": "Checker.NetlistAssignStatements", "impl": "OpenROAD.STAPostPNR", "bitstream": None}
+# `--to` step per stage: rtl = lint checked, synth = netlist checked, cts = clock tree and the post-CTS
+# timing report (the cheap place to catch a clock that is too fast, before routing and signoff),
+# impl = routed and timed (parasitics extracted), bitstream = the whole flow, i.e. signed-off GDSII.
+# STAMidPNR is suffixed per occurrence in a run; -1 is the one after CTS, -2 the one after the resizer.
+_TO = {"rtl": "Checker.LintErrors", "synth": "Checker.NetlistAssignStatements",
+       "cts": "OpenROAD.STAMidPNR-1", "impl": "OpenROAD.STAPostPNR", "bitstream": None}
 
 
 @dataclass(frozen=True)
@@ -540,12 +543,18 @@ def stages_completed(p: Project, rd: Path | None = None) -> list[str]:
         return any((d / "state_out.json").is_file() for d in rd.glob(pattern))
 
     last = "*-klayout-render" if p.cfg["macros"] else "*-misc-reportmanufacturability"
-    marks = [("rtl", "*-checker-linterrors"), ("synth", "*-checker-netlistassignstatements"),
-             ("impl", "*-openroad-stapostpnr"), ("bitstream", last)]
-    out = []
-    for stage, pattern in marks:
-        if not done(pattern):
-            break
+    marks = {"rtl": "*-checker-linterrors", "synth": "*-checker-netlistassignstatements",
+             "cts": "*-openroad-stamidpnr-1", "impl": "*-openroad-stapostpnr", "bitstream": last}
+    out: list[str] = []
+    for stage in ("rtl", "synth"):
+        if not done(marks[stage]):
+            return out
+        out.append(stage)
+    if done(marks["cts"]):           # a stop of its own; runs that skip CTS simply do not report it
+        out.append("cts")
+    for stage in ("impl", "bitstream"):
+        if not done(marks[stage]):
+            return out
         out.append(stage)
     return out
 
@@ -769,10 +778,15 @@ def results(p: Project, rd: Path | None = None) -> dict[str, Any]:
     if not m:
         return {}
     out: dict[str, Any] = {"area": parse_area(m)}
-    if "impl" not in stages_completed(p, rd):      # a flow that stopped earlier has only mid-flow estimates: no verdict
+    stages = stages_completed(p, rd)
+    # A cts stop has the post-CTS timing report and nothing else: worth reporting, but labelled so nobody
+    # reads it as post-route signoff. Power comes from the post-route STA, so it is absent here.
+    timing_stage = "route" if "impl" in stages else ("cts" if "cts" in stages else None)
+    if timing_stage is None:      # a flow that stopped earlier has only mid-flow estimates: no verdict
         return out
     t = parse_timing(m, _clock_period(p, rd))
     if t:
+        t["stage"] = timing_stage
         if not p.cfg["clock_mhz"] and not p.constraint_files()[0] and not p.cfg["asic"].get("CLOCK_PERIOD"):
             t["note"] = ("No clock_mhz and no .sdc: LibreLane's default 10 ns clock on port clk was used. "
                          "Set clock_mhz in fpga.json (and CLOCK_PORT in `asic` if the clock is not named clk).")

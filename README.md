@@ -77,7 +77,9 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 - **Config.** `clock_mhz` sets the clock (the port must be named `clk`, or set `CLOCK_PORT`). Any other LibreLane variable
   goes in the `asic` object of `fpga.json`, e.g. `{"FP_CORE_UTIL": 30}`; variables that `top`, `sources`, `defines`,
   `generics` or `clock_mhz` set are refused. A `constraints/*.sdc` replaces the generated constraints.
-- **`build(until=...)`.** `rtl` = lint, `synth` = Yosys, `impl` = place, route, timing, `bitstream` = the whole flow.
+- **`build(until=...)`.** `rtl` = lint, `synth` = Yosys, `cts` = clock tree and the post-CTS timing report, `impl` = place, route,
+  timing, `bitstream` = the whole flow. `cts` is the cheap place to find a clock that is too fast: the post-CTS `wns.max.rpt` has
+  the answer before routing, DRC and LVS run, and before the post-CTS resizer spends its time on a path it cannot fix.
   Signed-off GDSII lands in `build/librelane/runs/run/final/`.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
   per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
