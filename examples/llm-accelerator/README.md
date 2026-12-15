@@ -6,14 +6,17 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 
 **Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
-The float32 units (`src/fp_mul.v`, `src/fp_div.v`) are verified as well, but the chip does not use
-them: everything between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU) is still host work.
+The float32 units (`src/fp_mul.v`, `src/fp_div.v`, `src/fp_add.v`) and the layer's residual add are
+verified as well, but the chip does not use them yet: everything between the matvecs (RMSNorm, RoPE,
+attention, softmax, SwiGLU) is still host work.
 
 | Unit | State |
 |---|---|
 | `src/fp_mul.v` | passes 2312 vectors against `kiln.hwmath.mul` |
 | `src/fp_div.v` | passes 2168 vectors against `kiln.hwmath.div` (normals, near-ties, subnormals, underflow, overflow, powers of two, real activation ratios) |
+| `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation) |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
+| `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
 | build | sky130A at 20 MHz: see [Signoff](#signoff) |
 
 ## What the chip computes
@@ -63,6 +66,7 @@ test underflow before overflow for the same reason.
 
     python examples/llm-accelerator/check_fp_mul.py [rtl-file]
     python examples/llm-accelerator/check_fp_div.py [rtl-file]
+    python examples/llm-accelerator/check_fp_add.py [rtl-file]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -81,6 +85,12 @@ that are easy to miss:
 
 `check_qmv.py` also walks the normaliser: four sums of 15, 14, 12 and 7 bits need 49, 50, 52 and 57
 shifts, so dropping any barrel stage changes one of those rows.
+
+`check_fp_add.py` catches four mistakes, each with the vectors that found it: round-half-up (36
+vectors), a dropped barrel stage in the normaliser (744), flushing a result that is not below 2^-126
+(1), and dropping the alignment sticky (4). The sticky ones are directed: `1 + 2^-25 * (1 + 2^-23)` is
+exactly half an ulp plus 2^-48, so without the bits shifted out during alignment it looks like a tie
+and rounds the wrong way.
 
 ## The model stage check
 
@@ -167,10 +177,32 @@ area, well inside the slot but not packaged as a Caravel user project (which als
 38-GPIO pinout and a pad ring).
 
 
+## The residual add
+
+`src/fp_add.v` is the adder the layer needs: `resid_attn = embd + attn_out`, one add per element.
+`tb/tb_resid.v` drives it with the two reference vectors and dumps `L0.resid_attn.hex`, which
+`compare_vectors` scores at rel_err 0:
+
+    kiln call simulate '{"project":"llm-accel","top":"tb_resid","timeout_seconds":300}'
+    kiln call compare_vectors '{"project":"llm-accel","actual_dir":"build/sim"}'
+
+The adder is not in the chip top yet, so the signoff numbers below are still the matvec-only design;
+putting it on the die means a new top and a new build.
+
+Two details cost real time and are worth keeping:
+
+* The exponent is `E - k`, where `k` is the normaliser's net shift and is -1 when the sum carries. Mixing
+  an unsigned operand into that sum makes Verilog zero-extend `k`, so -1 reads as 127 and every carried
+  result lands 128 exponents too low. Every operand in that expression has to stay signed.
+* Alignment shifts the smaller significand right, and the bits that fall off the bottom decide ties.
+  Folding them into bit 0 as a sticky bit is enough because a large left shift can only follow equal
+  exponents, where nothing was shifted out and the difference is exact.
+
 ## Next
 
-1. RMSNorm and the residual adds: they need an adder, and `fp_mul`/`fp_div` are already there for the
-   reciprocal square root.
+1. RMSNorm: `fp_mul` for the sum of squares, `fp_add` to accumulate it, `fp_div` for the reciprocal
+   square root by Newton iteration, then the per-channel weight.
 2. RoPE and softmax: sin/cos and exp tables are the cheap version; the accurate version needs more
    float units.
-3. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
+3. Integrate the adder into the chip top and rebuild, so the signoff covers it.
+4. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
