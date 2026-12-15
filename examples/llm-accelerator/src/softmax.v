@@ -98,8 +98,7 @@ module softmax (
         exp_start <= 1'b0;
         div_start <= 1'b0;
         if (rst) begin
-            st  <= IDLE;
-            cnt <= 5'd0;
+            st <= IDLE;         // cnt has one driver: the n_we port above
         end else begin
             case (st)
                 IDLE: if (start) begin
