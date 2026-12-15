@@ -122,6 +122,12 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 Long runs are background jobs: a call waits `wait_seconds` (default 45), then returns the result or
 `{"status": "running", "job_id": ...}` to poll with `job_status`.
 
+Each job also writes `<project>/build/jobs/<id>.json` when it starts and again when it ends: status, start and end
+times, the log path, the EDA process pid and the kiln process that owns it. `job_status` falls back to that record for
+a job started by another process, which is what a `kiln call` that outlived its caller leaves behind. The reply then
+says it is a record rather than a result, and whether the EDA process is still running after its wrapper died, since
+that child starts its own session and can outlive it.
+
 Project layout: `fpga.json`, `src/`, `tb/`, `constraints/`, and generated `build/`. Vivado runs in non-project batch
 mode, so results depend only on files on disk.
 
@@ -138,8 +144,8 @@ facts and a golden reference. Any Vivado device works; the Kria KV260 is the ref
 - `make_test_vectors`: a NumPy forward pass with llama.cpp's math writes every intermediate stage (`embd`,
   `L<i>.attn_norm`, `q_rope`, `act`, `logits`, ...) for every position to `<project>/vectors/` as `.npy` and
   `$readmemh`-ready `.hex`.
-- `compare_vectors`: reads the testbench's dumps from `build/sim/dump/<stage>.hex` and names the first diverging stage
-  with the worst elements.
+- `compare_vectors`: reads the testbench's dumps from `build/sim/dump/<stage>.hex` (the directory `simulate` creates) and
+  names the first diverging stage with the worst elements.
 
 Loop: write a block, `simulate` with a testbench that reads `../../vectors/*.hex` and dumps its outputs,
 `compare_vectors`, fix the earliest failing stage. The reference supports `llama`-architecture models in two modes:
