@@ -72,6 +72,8 @@ def main():
             bad_total += 1
             rel = abs(float(got.view(np.float32)[0]) - float(want.view(np.float32)[0])) / max(
                 abs(float(want.view(np.float32)[0])), 1e-30)
+            if np.isnan(rel):
+                rel = np.inf
             if rel > worst[0]:
                 worst = (rel, n)
             print(f"case {n}: got {got[0]:08x} ({got.view(np.float32)[0]!r}), "

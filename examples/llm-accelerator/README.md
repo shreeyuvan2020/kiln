@@ -8,9 +8,10 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
 The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
 residual vector added to it. `src/rmsnorm.v`, `src/rope.v`, `src/fp_exp.v`, `src/softmax.v`,
-`src/attn_score.v` and `src/attn_pv.v` compute the layer's norm, rotary embedding, exponential,
-softmax and both halves of attention as verified units, and `fp_mul` and `fp_div` are verified but not
-yet on the die; SwiGLU and the sequencer that ties attention together are still host work.
+`src/attn_score.v`, `src/attn_pv.v` and `src/silu_mul.v` compute the layer's norm, rotary embedding,
+exponential, softmax, both halves of attention and its SwiGLU activation as verified units, and
+`fp_mul` and `fp_div` are verified but not yet on the die; the sequencer that ties them together is
+still host work.
 
 | Unit | State |
 |---|---|
@@ -19,6 +20,7 @@ yet on the die; SwiGLU and the sequencer that ties attention together are still 
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/silu_mul.v` | bit-exact on 412 pairs against `hwmath.silu_mul` (gates from -88 to 88, the saturating ends, zeros and one-ulp values) |
 | `src/attn_score.v` | bit-exact on 37 cases against `hwmath.mul(hwmath.dot8(q, k), scale)`: one score, 16 dimensions in dot8's lane order, then the scale |
 | `src/attn_pv.v` | bit-exact on 48 cases against `dot8(p, v[:, d])` for every dimension: 1 to 8 keys, softmax-like, one-hot and uniform probabilities, values from 1e-4 to 1e4 |
 | `src/softmax.v` | bit-exact on 80 cases (1 to 16 scores, each with attention-like, wide, all-equal, one-dominant and far-negative distributions) against max, `hwmath.exp`, `dot8` and `hwmath.div` in the reference's order |
@@ -60,8 +62,8 @@ The residual vector is 32 float32 words with its own write port; `r_sel` names t
 row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain matvec is a residual
 buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
-Not on chip, and not computed by this design: SwiGLU, the embedding table, the token loop, and any
-weight storage. The norm, RoPE, exp, softmax, score and probability-times-value units are verified but
+Not on chip, and not computed by this design: the embedding table, the token loop, and any weight
+storage. The norm, RoPE, exp, softmax, score, probability-times-value and SwiGLU units are verified but
 the chip top does not instantiate them yet, and nothing yet sequences a whole attention head. Q4_0 is not implemented (Q8_0 only). The accumulator is
 64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
 that, and `check_qmv.py` asserts its vectors stay inside.
@@ -92,6 +94,7 @@ test underflow before overflow for the same reason.
     python examples/llm-accelerator/check_softmax.py [src-dir]
     python examples/llm-accelerator/check_attn_score.py [src-dir]
     python examples/llm-accelerator/check_attn_pv.py [src-dir]
+    python examples/llm-accelerator/check_silu_mul.py [src-dir]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -122,7 +125,12 @@ nothing in its 1217 values: the exponent scale already flushes those results to 
 defensive rather than load-bearing.
 
 The checkers read a dump whose words may be `x` (a DUT that overflowed) as a sentinel rather than
-dying on the parse, so a failing mutation is counted instead of crashing the harness.
+dying on the parse, so a failing mutation is counted instead of crashing the harness, and they map a
+NaN relative error to infinity so a run with sentinels does not print `0.000e+00` next to its
+mismatches.
+
+`check_silu_mul.py` catches dropping the `+1` in the denominator (261 values), exponentiating `+g`
+instead of `-g` (408), and multiplying by the gate instead of the up value (382).
 
 `check_attn_pv.py` catches using one probability for every key (560 values) and a changed fold order
 (400). `check_attn_score.py` catches dropping the scale (36 of 37 cases; the one that survives uses
