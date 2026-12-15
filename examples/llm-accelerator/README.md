@@ -112,14 +112,27 @@ The dump goes to `build/sim` rather than `build/sim/dump` because `simulate` rec
 `fpga/fpga_top.v` is a bring-up wrapper for the same RTL: constant ROMs hold one Q8_0 row of weights and
 one activation vector, and a `go` pulse runs the whole protocol and latches the result on `y`, with
 `done`/`busy` handshakes. `fpga/tb_fpga.v` checks it against `32'hbf6766e2`, the reference value for
-row 0 of `L0.q_proj`, and prints PASS after 34 cycles.
+row 0 of `L0.q_proj`, and prints PASS after 37 cycles.
 
     iverilog -g2012 -o sim src/qmv.v src/llm_accel.v fpga/fpga_top.v fpga/tb_fpga.v && ./sim
 
-The same four files are a kiln project with `toolchain` `ecp5` (or `vivado`), top `fpga_top`; its
-simulation passes with `kiln call simulate`. No bitstream is generated in this orb: nextpnr is not
-installed and there is no Vivado, so `build` for the FPGA project was not run. On a board the wrapper
-is a one-shot demo; a real host interface (UART or SPI feeding the weight stream) is the next step.
+The same four files are a kiln project with `toolchain` `ecp5` (or `vivado`), top `fpga_top`. Set
+`sim_top` to `tb_fpga`: kiln looks for a testbench module named `tb` by default, so without it
+`simulate` answers `Unable to find the root module "tb"`.
+
+    export KILN_WORKSPACE=$PWD/work
+    kiln call project_init '{"project":"fpga","toolchain":"ecp5","part":"25k-CABGA256-6","top":"fpga_top","template":"empty"}'
+    cp examples/llm-accelerator/src/qmv.v examples/llm-accelerator/src/llm_accel.v \
+       examples/llm-accelerator/fpga/fpga_top.v work/fpga/src/
+    cp examples/llm-accelerator/fpga/tb_fpga.v work/fpga/tb/
+    kiln call set_config '{"project":"fpga","updates":{"sim_top":"tb_fpga"}}'
+    kiln call simulate '{"project":"fpga","timeout_seconds":300}'
+
+which answers `"verdict": "pass"` with `PASS y = bf6766e2 == bf6766e2 after 37 cycles`.
+
+No bitstream is generated in this orb: nextpnr is not installed and there is no Vivado, so `build` for
+the FPGA project was not run. On a board the wrapper is a one-shot demo; a real host interface (UART or
+SPI feeding the weight stream) is the next step.
 
 ## Signoff
 
