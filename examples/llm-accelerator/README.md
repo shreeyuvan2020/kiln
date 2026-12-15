@@ -6,15 +6,15 @@ is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=.
 
 **Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
 row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
-The float32 units (`src/fp_mul.v`, `src/fp_div.v`, `src/fp_add.v`) and the layer's residual add are
-verified as well, but the chip does not use them yet: everything between the matvecs (RMSNorm, RoPE,
-attention, softmax, SwiGLU) is still host work.
+The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
+residual vector added to it. `fp_mul` and `fp_div` are verified but not yet on the die; everything else
+between the matvecs (RMSNorm, RoPE, attention, softmax, SwiGLU) is still host work.
 
 | Unit | State |
 |---|---|
 | `src/fp_mul.v` | passes 2312 vectors against `kiln.hwmath.mul` |
 | `src/fp_div.v` | passes 2168 vectors against `kiln.hwmath.div` (normals, near-ties, subnormals, underflow, overflow, powers of two, real activation ratios) |
-| `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation) |
+| `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
 | build | sky130A at 20 MHz: see [Signoff](#signoff) |
@@ -37,10 +37,15 @@ host holds each beat until the engine takes it.
 
 The arithmetic is pipelined so that no stage carries two multipliers: the scale beat multiplies the
 two fp16 mantissas, the four weight beats accumulate the integer block sum, then two fold cycles
-compute `psum*mwm` and add it into the accumulator, and two cycles normalise and round. A row of nblk
-blocks costs `7*nblk + 2` cycles: at 20 MHz a one-block row is 9 cycles (2.2 M rows/s), 32 weights per
-9 cycles is 71 MMAC/s, and the weight port peaks at 8 B/cycle (160 MB/s). Unpipelined, the
-`psum*Mw*Ma*2^sh`-into-accumulator chain measured 54 ns in sky130A and set the clock near 12 MHz.
+compute `psum*mwm` and add it into the accumulator, one cycle normalises and rounds, and two align and
+round the residual add. A row of nblk blocks costs `7*nblk + 4` cycles: at 20 MHz a one-block row is
+11 cycles (1.8 M rows/s), 32 weights per 11 cycles is 58 MMAC/s, and the weight port peaks at 8 B/cycle
+(160 MB/s). Unpipelined, the `psum*Mw*Ma*2^sh`-into-accumulator chain measured 54 ns in sky130A and
+set the clock near 12 MHz.
+
+The residual vector is 32 float32 words with its own write port; `r_sel` names the element added to the
+row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain matvec is a residual
+buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
 Not on chip, and not computed by this design: RMSNorm, RoPE, attention, softmax, SwiGLU, the embedding
 table, the token loop, and any weight storage. Q4_0 is not implemented (Q8_0 only). The accumulator is
@@ -121,8 +126,7 @@ The dump goes to `build/sim` rather than `build/sim/dump` because `simulate` rec
 
 `fpga/fpga_top.v` is a bring-up wrapper for the same RTL: constant ROMs hold one Q8_0 row of weights and
 one activation vector, and a `go` pulse runs the whole protocol and latches the result on `y`, with
-`done`/`busy` handshakes. `fpga/tb_fpga.v` checks it against `32'hbf6766e2`, the reference value for
-row 0 of `L0.q_proj`, and prints PASS after 37 cycles.
+`done`/`busy` handshakes. It zeroes the residual buffer first, so it prints PASS after 72 cycles.
 
     iverilog -g2012 -o sim src/qmv.v src/llm_accel.v fpga/fpga_top.v fpga/tb_fpga.v && ./sim
 
@@ -138,7 +142,7 @@ The same four files are a kiln project with `toolchain` `ecp5` (or `vivado`), to
     kiln call set_config '{"project":"fpga","updates":{"sim_top":"tb_fpga"}}'
     kiln call simulate '{"project":"fpga","timeout_seconds":300}'
 
-which answers `"verdict": "pass"` with `PASS y = bf6766e2 == bf6766e2 after 37 cycles`.
+which answers `"verdict": "pass"` with `PASS y = bf6766e2 == bf6766e2 after 72 cycles`.
 
 No bitstream is generated in this orb: nextpnr is not installed and there is no Vivado, so `build` for
 the FPGA project was not run. On a board the wrapper is a one-shot demo; a real host interface (UART or
@@ -152,15 +156,15 @@ sky130A, `FP_CORE_UTIL` 30, no macros.
 | | |
 |---|---|
 | Clock | 20 MHz (50 ns period), `clock_mhz` 20 |
-| Die / core | 764.54 x 775.26 um (0.593 mm^2) / 0.568 mm^2, 39.3% utilization |
-| Standard cells | 27,086 (1,863 sequential), 222,871 um^2 of cell area |
-| Power (nom_tt_025C_1v80) | 8.38 mW total: 5.24 mW internal, 3.14 mW switching, 0.36 uW leakage (9.81 mW at max_ff_n40C_1v95, the worst corner) |
-| Setup | WNS 0 (met) at all nine corners; worst slack +5.05 ns (max_ss_100C_1v60), +28.43 ns (max_tt), +32.75 ns (max_ff) |
-| Hold | WHS 0 (met) at all nine corners; worst slack +0.110 ns (min_ff_n40C_1v95), +0.93 ns (max_ss) |
+| Die / core | 881.93 x 892.65 um (0.787 mm^2) / 0.758 mm^2, 40.1% utilization |
+| Standard cells | 36,493 (2,973 sequential), 303,796 um^2 of cell area |
+| Power (nom_tt_025C_1v80) | 11.66 mW total: 7.46 mW internal, 4.20 mW switching, 0.48 uW leakage (13.70 mW at max_ff_n40C_1v95, the worst corner) |
+| Setup | WNS 0 (met) at all nine corners; worst slack +2.08 ns (max_ss_100C_1v60), +23.68 ns (max_tt), +29.75 ns (max_ff) |
+| Hold | WHS 0 (met) at all nine corners; worst slack +0.087 ns (max_ff_n40C_1v95), +0.88 ns (max_ss) |
 | DRC | Magic 0, KLayout 0, router 0 |
 | LVS | 0 errors, 0 unmatched devices, nets or pins |
-| Antenna | 0 violating nets, 0 violating pins, 21 antenna cells inserted |
-| Slew / cap / fanout | 4310 / 17 / 25 violations at max_ss_100C_1v60 (289 / 0 / 25 at nom_tt, 92 / 0 / 25 at max_ff) |
+| Antenna | 0 violating nets, 0 violating pins, 56 antenna cells inserted |
+| Slew / cap / fanout | 5877 / 20 / 46 violations at max_ss_100C_1v60 (445 / 4 / 46 at nom_tt, and 4 cap at max_ff) |
 
 `power__total` in `metrics.json` is a single corner, not a summary: in this run it is
 max_ff_n40C_1v95 (9.812 mW), while the table's 8.38 mW is nom_tt from

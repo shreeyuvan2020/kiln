@@ -25,22 +25,31 @@ module llm_accel (
     input  wire        s_we,
     input  wire [2:0]  s_addr,
     input  wire [15:0] s_data,
+    // residual vector: 32 float32, one added to each row's result (write +0 for a plain matvec)
+    input  wire        r_we,
+    input  wire [4:0]  r_addr,
+    input  wire [31:0] r_wdata,
+    input  wire [4:0]  r_sel,
     output wire        w_ready,
     output wire        y_valid,
     output wire [31:0] y
 );
     reg [1279:0] aq;
     reg [79:0]   ad;
+    reg [31:0]   res [0:31];
+    reg [4:0]    r_sel_r;                 // the residual element this row adds, held from start
 
     always @(posedge clk) begin
         if (a_we) aq[{a_addr, 6'b000000} +: 64] <= a_data;   // a_addr counts 64-bit words
         if (s_we) ad[{s_addr, 4'b0000} +: 16] <= s_data;     // s_addr counts 16-bit scales
+        if (r_we) res[r_addr] <= r_wdata;
+        if (start) r_sel_r <= r_sel;
     end
 
     qmv u_qmv (
         .clk(clk), .rst(rst), .start(start),
         .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data),
-        .aq(aq), .ad(ad),
+        .aq(aq), .ad(ad), .r_sel(r_sel), .r_data(res[r_sel_r]),
         .w_ready(w_ready), .busy(), .y_valid(y_valid), .y(y)
     );
 endmodule

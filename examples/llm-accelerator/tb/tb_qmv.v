@@ -11,6 +11,10 @@ module tb;
     reg [63:0] a_data = 0;
     reg [2:0]  s_addr = 0;
     reg [15:0] s_data = 0;
+    reg r_we = 0;
+    reg [4:0] r_addr = 0;
+    reg [31:0] r_wdata = 0;
+    reg [4:0] r_sel = 0;
     wire y_valid;
     wire w_ready;
     wire [31:0] y;
@@ -18,6 +22,7 @@ module tb;
     reg [71:0] wv [0:`NROW*5*`NBLK-1];
     reg [63:0] av [0:19];
     reg [15:0] sv [0:4];
+    reg [31:0] rv [0:31];
 
     integer i, k, fd, guard;
 
@@ -25,6 +30,7 @@ module tb;
                    .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data),
                    .a_we(a_we), .a_addr(a_addr), .a_data(a_data),
                    .s_we(s_we), .s_addr(s_addr), .s_data(s_data),
+                   .r_we(r_we), .r_addr(r_addr), .r_wdata(r_wdata), .r_sel(r_sel),
                    .w_ready(w_ready), .y_valid(y_valid), .y(y));
 
     always #5 clk = ~clk;
@@ -33,6 +39,7 @@ module tb;
         $readmemh("w.hex", wv);
         $readmemh("aq.hex", av);
         $readmemh("ad.hex", sv);
+        $readmemh("r.hex", rv);
         fd = $fopen("dump.hex", "w");
         @(negedge clk); #1; rst = 0;
 
@@ -46,8 +53,14 @@ module tb;
             @(negedge clk);
         end
         s_we = 0;
+        for (i = 0; i < 32; i = i + 1) begin
+            r_we = 1; r_addr = i[4:0]; r_wdata = rv[i];
+            @(negedge clk);
+        end
+        r_we = 0;
 
         for (k = 0; k < `NROW; k = k + 1) begin
+            r_sel = k[4:0];
             start = 1;
             @(negedge clk); #1; start = 0;
             for (i = 0; i < 5*`NBLK; i = i + 1) begin
