@@ -17,7 +17,8 @@ module attn_score (
     input  wire [31:0] k_data,
     output reg         score_we,
     output reg  [31:0] score,
-    output reg         done
+    output reg         done,
+    output wire        want          // ready for the next key value
 );
     localparam [2:0] IDLE = 3'd0, MUL = 3'd1, TREE = 3'd2, SCALE = 3'd3, FIN = 3'd4;
 
@@ -56,6 +57,7 @@ module attn_score (
             default: ;
         endcase
     end
+    assign want = (st == MUL);
     fp_mul_core u_mul (.a(opa), .b(opb), .y(mul));
     fp_add_core u_add (.a(lane_a), .b(lane_b), .y(add));
     assign lane_a = (st == MUL) ? l[d[2:0]] : opa;

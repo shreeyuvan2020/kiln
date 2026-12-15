@@ -17,7 +17,8 @@ module attn_pv (
     output reg         o_we,
     output reg  [3:0]  o_addr,
     output reg  [31:0] o_data,
-    output reg         done
+    output reg         done,
+    output wire        want          // ready for the next value
 );
     localparam [3:0] IDLE = 4'd0, MUL = 4'd1, TREE = 4'd2, FIN = 4'd3;
 
@@ -58,6 +59,7 @@ module attn_pv (
             default: ;
         endcase
     end
+    assign want = (st == MUL);
     fp_mul_core u_mul (.a(opa), .b(opb), .y(mul));
     fp_add_core u_add (.a(opa), .b(opb), .y(add));
 
