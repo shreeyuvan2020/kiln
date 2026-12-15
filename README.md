@@ -80,7 +80,9 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 - **`build(until=...)`.** `rtl` = lint, `synth` = Yosys, `impl` = place, route, timing, `bitstream` = the whole flow.
   Signed-off GDSII lands in `build/librelane/runs/run/final/`.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
-  per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). Timing violations are not
+  per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
+  it reports (`corner`, the typical one) and gives every corner's total in `total_w_by_corner`, so a power figure is
+  never quoted without saying which corner it is. Timing violations are not
   build errors. If detailed placement fails on a tiny design, lower `FP_CORE_UTIL`.
 - **`get_report`.** `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`, and `violations`: what
   is wrong in DRC / LVS / antenna, with counts, locations and hints such as which variable to change.
