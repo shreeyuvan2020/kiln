@@ -931,11 +931,16 @@ def job_status(job_id: str, wait_seconds: float = 0) -> dict:
     if job is None:
         rec = jobs.find_record(workspace_root(), job_id)
         if rec is not None:
-            alive = rec.get("status") == "running" and _pid_alive(rec.get("host_pid"))
-            if rec.get("status") == "running" and not alive:
-                rec["status"] = "unknown: the process that ran it ended without finishing"
+            if rec.get("status") == "running" and not _pid_alive(rec.get("host_pid")):
+                if _pid_alive(rec.get("pid")):
+                    rec["status"] = (f"orphaned: the kiln process is gone, but its EDA process (pid {rec['pid']}) "
+                                     "is still running; kill it if it is not wanted")
+                else:
+                    rec["status"] = "unknown: the process that ran it ended without finishing"
             rec["note"] = ("From build/jobs; the job ran in another kiln process, so this is its record, not its "
-                           "result. The log has the detail, and cancel_job cannot reach it.")
+                           "result. The log has the detail, and cancel_job cannot reach it. `pid` is the EDA "
+                           "process and `host_pid` the kiln process that owned it; the EDA child starts its own "
+                           "session, so it can outlive a wrapper that was killed.")
             return {"ok": rec.get("ok", True), **rec}
         raise ToolError(f"Unknown job_id {job_id!r}: no running job and no build/jobs/{job_id}.json in the workspace.")
     return _await(job, wait_seconds)

@@ -211,6 +211,17 @@ def test_job_status_says_when_the_process_that_ran_it_died(env):
     assert "ended without finishing" in r["status"]
 
 
+def test_job_status_names_an_orphaned_eda_process(env):
+    d = env / "p" / "build" / "jobs"
+    d.mkdir(parents=True)
+    (d / "orph1234.json").write_text(json.dumps({
+        "job_id": "orph1234", "kind": "build", "status": "running",
+        "host_pid": 2 ** 22 + 1,          # the wrapper that owned it is gone
+        "pid": os.getpid()}))             # its EDA child is still running
+    r = tools.job_status("orph1234")
+    assert "orphaned" in r["status"] and str(os.getpid()) in r["status"]
+
+
 def test_job_status_keeps_running_while_its_process_is_alive(env):
     d = env / "p" / "build" / "jobs"
     d.mkdir(parents=True)
