@@ -2,7 +2,7 @@
 
 Lets an LLM agent design hardware through **MCP** or a plain **CLI**: FPGAs with **AMD Vivado** or the open-source
 yosys + nextpnr flows (**Lattice ECP5**, **iCE40**, **Gowin**), and ASICs (RTL to GDSII on sky130A or gf180mcuD) with
-[LibreLane](https://librelane.readthedocs.io). 19 tools, plus 3 optional ones for building hardware around a GGUF model.
+[LibreLane](https://librelane.readthedocs.io). 20 tools, plus 3 optional ones for building hardware around a GGUF model.
 
 The agent never writes Tcl or parses 50 KB logs. It writes RTL, calls `simulate` / `build`, and gets back small JSON:
 errors (file and line), utilization, timing (WNS, `timing_met`), power, artifacts.
@@ -83,9 +83,12 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   Signed-off GDSII lands in `build/librelane/runs/run/final/`.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
   per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
-  it reports (`corner`, the typical one) and gives every corner's total in `total_w_by_corner`, so a power figure is
-  never quoted without saying which corner it is. Timing violations are not
+  it reports (`corner`, the typical one), gives every corner's total in `total_w_by_corner` and every corner's full row in
+  `corners`, so a power figure is never quoted without saying which corner it is. Timing violations are not
   build errors. If detailed placement fails on a tiny design, lower `FP_CORE_UTIL`.
+- **The `results` tool.** The same numbers, read back from disk without re-running, so a finished build can be
+  inspected after the job's reply is gone. A run that stopped at `until="cts"` reports its post-CTS timing with
+  `"stage": "cts"`; power and the signoff verdicts appear only after `impl` and `bitstream`.
 - **`get_report`.** `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`, and `violations`: what
   is wrong in DRC / LVS / antenna, with counts, locations and hints such as which variable to change.
 - **`sweep(variable, values)`.** One flow per value of `clock_mhz` or any LibreLane variable (up to 8, in
@@ -111,7 +114,7 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 | Setup | `environment_info`, `list_parts`, `project_init`, `get_config`, `set_config` |
 | Files | `write_file`, `read_file`, `list_files`, `clean` |
 | Verify | `check_syntax`, `simulate`, `build`, `sweep` (asic), `shuttle_check` (asic) |
-| Analyse | `get_report`, `run_tcl` |
+| Analyse | `results`, `get_report`, `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
 | Models (`[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
 | Jobs | `job_status`, `cancel_job` |

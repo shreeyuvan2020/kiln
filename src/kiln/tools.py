@@ -646,6 +646,34 @@ def _oss_report(p: Project, kind: str, stage: str, max_chars: int) -> dict:
 
 
 @tool
+def results(project: str = "") -> dict:
+    """The headline numbers of the last build, read from disk: area, timing (wns_ns / whs_ns over all
+    corners, timing_met), power (with the corner it reports, every corner's total in
+    `total_w_by_corner`, and the full rows in `corners`) and, for the asic toolchain, signoff (DRC,
+    LVS, antenna, slew / cap / fanout).
+
+    The same shape as `build`'s `results`, without re-running anything, so a finished build can be read
+    after the job's reply is gone. A run that stopped at `until="cts"` reports its post-CTS timing with
+    `"stage": "cts"`. Fails when no build output is on disk.
+    """
+    p = Project.load(project)
+    tc = p.cfg["toolchain"]
+    if tc == "asic":
+        r = asic.results(p)
+    elif tc == "vivado":
+        r = _results(p)
+    else:
+        r = oss.results(p)
+    if not r:
+        raise ToolError("No finished build on disk: run build first.")
+    out: dict[str, Any] = {"ok": True, "project": p.cfg["name"], "toolchain": tc}
+    if tc == "asic":
+        out["stages_completed"] = asic.stages_completed(p)
+    out.update(r)
+    return out
+
+
+@tool
 def get_report(
     project: str = "", kind: str = "utilization", stage: str = "route", n: int = 10, delay_type: str = "max",
     regenerate: bool = False, max_chars: int = 6000, wait_seconds: float = DEFAULT_WAIT,

@@ -75,6 +75,37 @@ def test_area_signoff_power_and_report_parsers():
     stat = "      222  3294.41 cells\n       64 1.68E+03   sky130_fd_sc_hd__dfrtp_2\n       31  193.936   sky130_fd_sc_hd__nand2_2\n"
     assert asic.parse_stat(stat) == {"sky130_fd_sc_hd__dfrtp_2": 64, "sky130_fd_sc_hd__nand2_2": 31}
 
+POWER_RPT = ("Group  Internal  Switching  Leakage  Total\n------\n"
+             "Total                9.208748e-04 3.541709e-04 4.004236e-09 1.275050e-03 100.0%\n   72.2%  27.8%  0.0%\n")
+
+
+def test_results_tool_reads_a_finished_build(env):
+    """The results tool answers from disk, so a finished build can be read after the job's reply is gone."""
+    assert tools.project_init("a", toolchain="asic", template="counter")["ok"]
+    p = config.Project.load("a")
+    _fake_run(p, asic.run_dir(p), METRICS, ("rtl", "synth", "cts", "impl", "bitstream"),
+              {"55-openroad-stapostpnr/nom_tt_025C_1v80/power.rpt": POWER_RPT})
+    r = tools.results("a")
+    assert r["ok"] and r["stages_completed"] == ["rtl", "synth", "cts", "impl", "bitstream"]
+    assert r["timing"]["stage"] == "route" and r["timing"]["wns_ns"] == 3.59
+    assert r["power"]["corner"] == "nom_tt_025C_1v80" and r["power"]["total_w"] == 1.27505e-03
+    assert r["power"]["corners"]["nom_tt_025C_1v80"]["internal_w"] == 9.208748e-04   # every corner, not just the total
+    assert r["area"]["die_area_um2"] == 2657.62
+
+
+def test_results_tool_reports_a_cts_stop_and_refuses_an_empty_build(env):
+    assert tools.project_init("a", toolchain="asic", template="counter")["ok"]
+    p = config.Project.load("a")
+    _fake_run(p, asic.run_dir(p), METRICS, ("rtl", "synth", "cts"))
+    r = tools.results("a")
+    assert r["stages_completed"] == ["rtl", "synth", "cts"] and r["timing"]["stage"] == "cts"
+    # the same run with a later step that finished is a failure past CTS, not a cts stop
+    (asic.run_dir(p) / "37-openroad-resizertimingpostcts").mkdir()
+    (asic.run_dir(p) / "37-openroad-resizertimingpostcts" / "state_out.json").write_text("{}")
+    assert "timing" not in tools.results("a")
+    shutil.rmtree(p.build)
+    assert tools.results("a")["ok"] is False and "run build first" in tools.results("a")["error"]
+
 
 def test_a_flow_that_stopped_early_reports_no_timing_verdict(env):
     assert tools.project_init("a", toolchain="asic", template="counter")["ok"]
@@ -477,8 +508,8 @@ def test_lvs_verdict():
 
 def _fake_run(p, rd, metrics, stages=(), extra=None):
     """A LibreLane run directory with just what kiln reads."""
-    done = {"rtl": "03-checker-linterrors", "synth": "09-checker-netlistassignstatements", "impl": "55-openroad-stapostpnr",
-            "bitstream": "76-misc-reportmanufacturability"}
+    done = {"rtl": "03-checker-linterrors", "synth": "09-checker-netlistassignstatements", "cts": "36-openroad-stamidpnr-1",
+            "impl": "55-openroad-stapostpnr", "bitstream": "76-misc-reportmanufacturability"}
     for st in stages:
         (rd / done[st]).mkdir(parents=True, exist_ok=True)
         (rd / done[st] / "state_out.json").write_text("{}")

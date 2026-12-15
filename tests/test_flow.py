@@ -48,6 +48,8 @@ def test_counter_template_full_flow(env, counter):
                                       "tns_total_endpoints": 17, "whs_ns": 0.123, "ths_ns": 0.0, "ths_failing_endpoints": 0,
                                       "ths_total_endpoints": 17, "timing_met": True}
     assert b["results"]["power"]["Total On-Chip Power (W)"] == 0.072
+    back = tools.results(counter)                                    # the same numbers, read from disk
+    assert back["ok"] and back["timing"]["wns_ns"] == 3.456 and back["power"]["Total On-Chip Power (W)"] == 0.072
     assert b["messages"]["counts"]["warnings"] == 1
     assert "build/post_route.dcp" in b["artifacts"]
     log = calls(env, counter)
@@ -377,7 +379,7 @@ def test_vivado_only_leaves_out_model_tools(monkeypatch):
     from kiln.server import create_server
 
     vivado = set(tools.TOOLS) - set(tools.MODEL_TOOLS)
-    assert len(vivado) == 19 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
+    assert len(vivado) == 20 and set(tools.MODEL_TOOLS) <= set(tools.TOOLS)
     assert set(tools.active_tools(vivado_only=True)) == vivado
     assert set(tools.active_tools()) == set(tools.TOOLS)            # the dev install has the extras
 

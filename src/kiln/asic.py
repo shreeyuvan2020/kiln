@@ -735,7 +735,8 @@ def read_power(p: Project, rd: Path | None = None) -> dict[str, Any] | None:
     if not corners:
         return None
     head = next((c for c in corners if c.startswith("nom_tt")), next(iter(corners)))
-    return {"corner": head, **corners[head], "total_w_by_corner": {c: v["total_w"] for c, v in corners.items()}}
+    return {"corner": head, **corners[head], "total_w_by_corner": {c: v["total_w"] for c, v in corners.items()},
+            "corners": corners}
 
 
 def parse_manufacturability(text: str) -> dict[str, str]:
@@ -771,6 +772,21 @@ def _clock_period(p: Project, rd: Path | None = None) -> float | None:
         return None
 
 
+def _stopped_at_cts(p: Project, rd: Path | None = None) -> bool:
+    """True when the last step that finished is the STA after CTS: a cts stop, not a later failure."""
+    rd = rd or run_dir(p)
+    cts = sorted(rd.glob("*-openroad-stamidpnr-1"))
+    if not cts or not (cts[0] / "state_out.json").is_file():
+        return False
+
+    def num(d: Path) -> int:
+        head = d.name.split("-")[0]
+        return int(head) if head.isdigit() else -1
+
+    last = num(cts[0])
+    return not any(num(d) > last and (d / "state_out.json").is_file() for d in rd.iterdir() if d.is_dir())
+
+
 def results(p: Project, rd: Path | None = None, until: str | None = None) -> dict[str, Any]:
     """Headline numbers of the last build (or of the run in `rd`), shaped like the other toolchains' `results`: area,
     timing, power (after `impl`) and signoff (DRC, LVS, antenna: after the full flow).
@@ -784,7 +800,12 @@ def results(p: Project, rd: Path | None = None, until: str | None = None) -> dic
     stages = stages_completed(p, rd)
     # A cts stop has the post-CTS timing report and nothing else: worth reporting, but labelled so nobody
     # reads it as post-route signoff. Power comes from the post-route STA, so it is absent here.
-    timing_stage = "route" if "impl" in stages else ("cts" if until == "cts" and "cts" in stages else None)
+    if "impl" in stages:
+        timing_stage = "route"
+    elif "cts" in stages and (until == "cts" or (until is None and _stopped_at_cts(p, rd))):
+        timing_stage = "cts"
+    else:
+        timing_stage = None
     if timing_stage is None:      # a flow that stopped earlier has only mid-flow estimates: no verdict
         return out
     t = parse_timing(m, _clock_period(p, rd))
