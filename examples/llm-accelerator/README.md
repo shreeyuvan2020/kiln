@@ -20,6 +20,7 @@ instantiate any of them yet.
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/quantize.v` | bit-exact on 14 rows against `kiln.quant.quantize_q8_0` (scales from 1e-3 to 1e3, an fp16-subnormal scale, amax 0, every value at the top of the range) |
 | `src/attention_head.v` | bit-exact on 32 cases against `hwmath.attention` for one head and one query: 1 to 8 keys, a query that matches one key exactly, negative value rows; it drives the score, softmax and value units and streams keys and values over one request port |
 | `src/silu_mul.v` | bit-exact on 412 pairs against `hwmath.silu_mul` (gates from -88 to 88, the saturating ends, zeros and one-ulp values) |
 | `src/attn_score.v` | bit-exact on 37 cases against `hwmath.mul(hwmath.dot8(q, k), scale)`: one score, 16 dimensions in dot8's lane order, then the scale |
@@ -97,6 +98,7 @@ test underflow before overflow for the same reason.
     python examples/llm-accelerator/check_attn_pv.py [src-dir]
     python examples/llm-accelerator/check_silu_mul.py [src-dir]
     python examples/llm-accelerator/check_attention_head.py [src-dir]
+    python examples/llm-accelerator/check_quantize.py [src-dir]
     python examples/llm-accelerator/check_qmv.py     [rtl-file]
 
 Each builds a vector set from a fixed seed, writes the expected results with kiln, runs Icarus, and
@@ -133,6 +135,11 @@ mismatches.
 
 `check_silu_mul.py` catches dropping the `+1` in the denominator (261 values), exponentiating `+g`
 instead of `-g` (408), and multiplying by the gate instead of the up value (382).
+
+`check_quantize.py` catches truncating instead of rounding to even (13 of 14 rows) and taking the last
+element as amax (12). Its first version got the fp16 subnormal shift wrong by thirteen bits, which
+showed up only on a row whose scale lands below 6.1e-5: the scale came out 8x too large while every
+int8 still matched.
 
 `check_attention_head.py` catches dropping the last key from the scores (448 values) and giving softmax
 one score too many (512). Its first version also caught a testbench that advanced the value stream on
