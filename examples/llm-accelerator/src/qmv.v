@@ -24,12 +24,15 @@ module qmv (
     input  wire [63:0]   w_data,
     input  wire [1279:0] aq,          // block k, element j at bits [256k + 8j + 7 : 256k + 8j]
     input  wire [79:0]   ad,          // fp16 scale of block k at bits [16k+15:16k]
+    input  wire [4:0]    r_sel,       // residual element added to this row's result
+    input  wire [31:0]   r_data,      // the residual value r_sel selects
     output wire          w_ready,
     output reg           busy,
     output reg           y_valid,
     output reg  [31:0]   y
 );
-    localparam [2:0] S_IDLE = 3'd0, S_RUN = 3'd1, S_TERM = 3'd2, S_ADD = 3'd3, S_ROUND = 3'd4;
+    localparam [2:0] S_IDLE = 3'd0, S_RUN = 3'd1, S_TERM = 3'd2, S_ADD = 3'd3, S_ROUND = 3'd4,
+                       S_RESID_A = 3'd5, S_RESID_B = 3'd6;
 
     reg  [2:0]  state;
     reg  [2:0]  blk;                  // block index 0..4
@@ -45,6 +48,8 @@ module qmv (
     reg  [6:0]  n_r;                  // left shifts needed to normalise acc
     reg         s_r;                  // sign of acc
     reg         last_r;
+    reg  [31:0] y0;                   // the rounded matvec result, before the residual add
+    reg  [41:0] aligned_r;            // the adder's aligned sum, waiting for normalise and round
 
     // ---------------------------------------------------------------- eight MAC lanes
     // ablk is latched when the block's scale beat arrives, so blk only drives a mux into a register
@@ -146,6 +151,10 @@ module qmv (
         end
     endfunction
 
+    // ---------------------------------------------------------------- residual add
+    // Two cycles, matching the adder's own split: align and add, then normalise and round. Adding +0 is
+    // exact, so a host that wants a plain matvec zeroes the residual buffer.
+
     // ---------------------------------------------------------------- sequencer
     assign w_ready = (state == S_RUN);
 
@@ -168,6 +177,8 @@ module qmv (
             n_r     <= 7'd0;
             s_r     <= 1'b0;
             last_r  <= 1'b0;
+            y0      <= 32'd0;
+            aligned_r <= 42'd0;
         end else begin
             y_valid <= 1'b0;
             case (state)
@@ -224,7 +235,18 @@ module qmv (
                 end
 
                 S_ROUND: begin
-                    y       <= round_norm(acc, n_r, s_r);   // S_ADD already added the last term
+                    y0    <= round_norm(acc, n_r, s_r);     // S_ADD already added the last term
+                    state <= S_RESID_A;
+                end
+
+                // y = matvec + residual, in the adder's two stages
+                S_RESID_A: begin
+                    aligned_r <= fp_add_align(y0, r_data);
+                    state     <= S_RESID_B;
+                end
+
+                S_RESID_B: begin
+                    y       <= fp_add_norm(aligned_r);
                     y_valid <= 1'b1;
                     busy    <= 1'b0;
                     state   <= S_IDLE;

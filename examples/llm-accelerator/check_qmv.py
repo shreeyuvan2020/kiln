@@ -12,10 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
+from kiln import hwmath as hm
 from kiln import quant
 
 HERE = Path(__file__).parent
-RTL = [HERE / "src" / "qmv.v", HERE / "src" / "llm_accel.v"]
+RTL = [HERE / "src" / "qmv.v", HERE / "src" / "fp_add.v", HERE / "src" / "llm_accel.v"]
 if len(sys.argv) > 1:                     # check a mutated or alternative engine
     RTL[0] = Path(sys.argv[1])
 TB = HERE / "tb" / "tb_qmv.v"
@@ -63,7 +64,10 @@ def run_case(rng, nb, rows, fixed=None):
         a_d = scales(rng, nb).reshape(1, nb)
     else:
         w, w_d, a, a_d = fixed
+    # a residual vector on chip: row r adds res[r % 32], exactly as the testbench selects it
+    res = (rng.standard_normal(32) * 2.0).astype(np.float32)
     want = quant.matvec_exact(w, w_d, a, a_d)[0]
+    want = hm.add(want, res[np.arange(rows) % 32])
     if np.abs(want).max() >= 2 ** 15:
         sys.exit(f"FAIL: reference |y| = {np.abs(want).max():.0f} is outside the engine's 2^15 range")
 
@@ -81,6 +85,7 @@ def run_case(rng, nb, rows, fixed=None):
         (d / "w.hex").write_text("".join(f"{x:018x}\n" for x in words))
         (d / "aq.hex").write_text("".join(f"{x:016x}\n" for x in aq))
         (d / "ad.hex").write_text("".join(f"{x:04x}\n" for x in ad))
+        (d / "r.hex").write_text("".join(f"{int(v):08x}\n" for v in res.view(np.uint32)))
         subprocess.run(["iverilog", "-g2012", f"-DNROW={rows}", f"-DNBLK={nb}", "-o", "sim",
                         *[str(f) for f in RTL], str(TB)], cwd=d, check=True)
         out = subprocess.run([str(d / "sim")], cwd=d, capture_output=True, text=True, check=True).stdout

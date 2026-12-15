@@ -11,6 +11,10 @@ module tb;
     reg [63:0] a_data = 0;
     reg [2:0]  s_addr = 0;
     reg [15:0] s_data = 0;
+    reg r_we = 0;
+    reg [4:0] r_addr = 0;
+    reg [31:0] r_wdata = 0;
+    reg [4:0] r_sel = 0;
     wire y_valid;
     wire w_ready;
     wire [31:0] y;
@@ -26,6 +30,7 @@ module tb;
                    .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data),
                    .a_we(a_we), .a_addr(a_addr), .a_data(a_data),
                    .s_we(s_we), .s_addr(s_addr), .s_data(s_data),
+                   .r_we(r_we), .r_addr(r_addr), .r_wdata(r_wdata), .r_sel(r_sel),
                    .w_ready(w_ready), .y_valid(y_valid), .y(y));
 
     always #5 clk = ~clk;
@@ -51,6 +56,11 @@ module tb;
                 @(negedge clk);
             end
             s_we = 0;
+            for (b = 0; b < 32; b = b + 1) begin      // a plain matvec: residual +0
+                r_we = 1; r_addr = b[4:0]; r_wdata = 32'd0;
+                @(negedge clk);
+            end
+            r_we = 0;
 
             for (r = 0; r < 32; r = r + 1) begin
                 start = 1;

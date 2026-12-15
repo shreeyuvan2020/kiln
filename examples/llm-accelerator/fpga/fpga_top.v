@@ -46,6 +46,9 @@ module fpga_top (
     reg         start, w_valid, w_scale, w_last;
     reg  [63:0] w_data;
     reg         a_we, s_we;
+    reg         r_we;
+    reg  [4:0]  r_addr;
+    reg  [31:0] r_wdata;
     reg  [4:0]  a_addr;
     reg  [63:0] a_data;
     reg  [2:0]  s_addr;
@@ -59,6 +62,7 @@ module fpga_top (
         .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data),
         .a_we(a_we), .a_addr(a_addr), .a_data(a_data),
         .s_we(s_we), .s_addr(s_addr), .s_data(s_data),
+        .r_we(r_we), .r_addr(r_addr), .r_wdata(r_wdata), .r_sel(5'd0),
         .w_ready(w_ready), .y_valid(y_valid), .y(y_engine)
     );
 
@@ -66,9 +70,9 @@ module fpga_top (
     // step counts 0..19 activation words, 20..24 block scales, 25..29 weight beats (0..4 within block 0);
     // `word` counts the 64-bit word inside the block (0..3). The ROM word is read combinationally from
     // `word` and registered into a_data / w_data on the same edge that `word` advances.
-    localparam [2:0] S_IDLE = 3'd0, S_LOAD = 3'd1, S_START = 3'd2, S_STREAM = 3'd3, S_WAIT = 3'd4;
+    localparam [2:0] S_IDLE = 3'd0, S_LOAD = 3'd1, S_RZERO = 3'd5, S_START = 3'd2, S_STREAM = 3'd3, S_WAIT = 3'd4;
     reg [2:0] state;
-    reg [4:0] step;
+    reg [5:0] step;
     reg [1:0] word;
     reg [4:0] frame;                               // cycles since the weight stream started
 
@@ -99,6 +103,8 @@ module fpga_top (
             w_valid <= 1'b0;
             a_we    <= 1'b0;
             s_we    <= 1'b0;
+            r_we    <= 1'b0;
+            r_wdata <= 32'd0;
 
             case (state)
                 S_IDLE: begin
@@ -127,6 +133,20 @@ module fpga_top (
                         step   <= next;
                     end else begin
                         word  <= 2'd0;
+                        step  <= 6'd0;
+                        state <= S_RZERO;
+                    end
+                end
+
+                // a plain matvec: 32 zeros in the residual buffer
+                S_RZERO: begin
+                    if (step < 6'd32) begin
+                        r_we    <= 1'b1;
+                        r_addr  <= step[4:0];
+                        r_wdata <= 32'd0;
+                        step    <= step + 6'd1;
+                    end else begin
+                        r_we  <= 1'b0;
                         state <= S_START;
                     end
                 end
@@ -135,7 +155,7 @@ module fpga_top (
                 S_START: begin
                     frame <= 5'd1;
                     start <= 1'b1;
-                    step  <= 5'd25;
+                    step  <= 6'd25;
                     state <= S_STREAM;
                 end
 
