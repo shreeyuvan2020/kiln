@@ -150,23 +150,30 @@ SPI feeding the weight stream) is the next step.
 
 ## Streaming weights over a UART
 
-`fpga/uart_top.v` replaces the ROM wrapper's fixed weight row with a serial port: an 8N1 receiver
-(`CLKS_PER_BIT` 434 is 115200 baud at 50 MHz), the same fixed activation vector, and the result on
-`y`/`done` for LEDs.
+`fpga/uart_top.v` makes the FPGA demo host-driven: an 8N1 receiver and transmitter (`CLKS_PER_BIT` 434
+is 115200 baud at 50 MHz), nothing preloaded, and the result sent back over the wire.
 
-    'AA'                    start a row
-    <flags><8 data bytes>   one weight beat, five per block: bit 0 of flags = w_scale, bit 1 = w_last,
-                            data LSB first
+Every command is twelve bytes, LSB first: a command byte, three argument bytes, then eight data bytes.
 
-`fpga/tb_uart.v` bit-bangs one row of mini32's `attn_q` over the line and checks the result:
+    01  weight beat    a0 = flags (bit 0 = w_scale, bit 1 = w_last), data = eight int8 weights
+    02  activation     a0 = word 0..19, data = eight int8 values
+    03  act scale      a0 = block 0..4, data[0..1] = the fp16 scale
+    04  start          a0 = residual element to add
+    05  residual       a0 = word 0..31, data[0..3] = float32
+    result             'CC' then the float32, four bytes LSB first
 
-    kiln call simulate '{"project":"llm-accel-uart","timeout_seconds":300}'
+`fpga/tb_uart.v` loads a vector, streams one row of mini32's `attn_q` and checks the value that comes
+back:
 
-which answers `"verdict": "pass"` with `PASS y = bf6766e2 over UART`. With the receiver in, the design
-is 4,850 LUT4 and 2,182 flip-flops on ECP5, about the same as the ROM wrapper.
+    kiln call simulate '{"project":"llm-accel-uart","timeout_seconds":600}'
 
-Not there yet: no transmitter, so results leave on pins rather than back over the wire, and the
-activation vector is still a ROM, so this streams weights for one position only.
+which answers `"verdict": "pass"` with `PASS y = bf6766e2 over UART`. With the transmitter in, the
+design is about 5k LUT4 and 2.2k flip-flops on ECP5, the same as the ROM wrapper.
+
+Two testbench bugs are worth remembering, because both looked like protocol failures: a task that
+shared the caller's loop variable clobbers its counter and runs the frame loops wild, and a
+transmitter that drives each bit at the start of its period needs a ninth transition for bit 7, or the
+stop bit starts one bit early.
 
 ## Signoff
 
