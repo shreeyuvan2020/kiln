@@ -20,6 +20,7 @@ instantiate any of them yet.
 | `src/fp_add.v` | passes 2434 vectors against `kiln.hwmath.add` (wide exponent spread, exact and near cancellation, ties, a sticky bit that decides a tie, subnormals, saturation); in the chip, `check_qmv.py` compares every row against `matvec_exact` plus a non-zero residual, and dropping the add or selecting the wrong element fails it |
 | `src/qmv.v` + `src/llm_accel.v` | passes 149 rows bit-exactly against `kiln.quant.matvec_exact` (48 rows each at 1, 3 and 5 blocks, a directed rounding tie, and four magnitudes that walk every normaliser stage); `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32 |
 | `tb/tb_resid.v` | `compare_vectors` reports `L0.resid_attn` rel_err 0 on mini32: the layer's residual add, `embd + attn_out` |
+| `src/matvec_block.v` | one 32-row matvec end to end: quantises the activation on chip, streams the weight rows from the host, and `compare_vectors` reports `L0.q_proj` rel_err 0 on mini32, the same value the fixed-activation testbench produces |
 | `src/quantize.v` | bit-exact on 14 rows against `kiln.quant.quantize_q8_0` (scales from 1e-3 to 1e3, an fp16-subnormal scale, amax 0, every value at the top of the range) |
 | `src/attention_head.v` | bit-exact on 32 cases against `hwmath.attention` for one head and one query: 1 to 8 keys, a query that matches one key exactly, negative value rows; it drives the score, softmax and value units and streams keys and values over one request port |
 | `src/silu_mul.v` | bit-exact on 412 pairs against `hwmath.silu_mul` (gates from -88 to 88, the saturating ends, zeros and one-ulp values) |
@@ -65,8 +66,9 @@ row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain
 buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
 Not on chip, and not computed by this design: the embedding table, the token loop, and any weight
-storage. Every arithmetic unit through a whole attention head is verified, but the chip top
-(`llm_accel.v`) still instantiates only `qmv`, so none of them is in the signoff yet. Q4_0 is not implemented (Q8_0 only). The accumulator is
+storage. Every arithmetic unit through a whole attention head is verified and `matvec_block.v` runs a
+whole projection with the on-chip quantiser, but the chip top (`llm_accel.v`) still instantiates only
+`qmv`, and nothing yet sequences a whole layer. Q4_0 is not implemented (Q8_0 only). The accumulator is
 64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
 that, and `check_qmv.py` asserts its vectors stay inside.
 
@@ -185,6 +187,15 @@ the numbers below were taken from.
 `PASS dumped 2 x 32 q_proj results`; `compare_vectors` answers `"stages_passed": 1, "rel_err": 0.0`
 for `L0.q_proj`, with `"stages_missing": 17` because the chip does not compute the other stages. The
 dump starts with `bf6766e2`, which is also the value the FPGA wrapper's testbench checks.
+
+A whole projection, with the activation quantised on chip instead of taken from the vectors:
+
+    kiln call simulate '{"project":"llm-accel","top":"tb_matvec","timeout_seconds":600}'
+    kiln call compare_vectors '{"project":"llm-accel","actual_dir":"build/sim"}'
+
+`tb/tb_matvec_block.v` plays host: it answers every `row_req` with that row's scale and four weight
+words, and dumps the 32 results. The first row is `bf6766e2`, the value the fixed-activation
+testbench produces.
 
 The norm stage runs the same way, with `tb/tb_rmsnorm_stage.v` as `sim_top` (`tb_norm`) and
 `gen_norm.py` writing the model's norm weights, which `make_test_vectors` does not emit:
