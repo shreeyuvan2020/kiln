@@ -67,9 +67,14 @@ module matvec_block (
         .d_we(qt_dw), .d_data(qt_dd), .q_we(qt_qw), .q_sel(qt_qs), .q_data(qt_qd), .done(qt_done)
     );
 
+    initial begin
+        aq_r = 1280'd0;                         // read before the first row is written; 0 means +0
+        ad_r = 80'd0;
+    end
+
     always @(posedge clk) begin
         if (qt_qw) aq_r[64*qt_qs +: 64] <= qt_qd;
-        if (qt_dw) ad_r[15:0] <= qt_dd;
+        if (qt_dw) ad_r <= {64'd0, qt_dd};      // one block: every other scale is +0, not undriven
     end
 
     always @(posedge clk) begin

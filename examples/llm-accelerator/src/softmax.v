@@ -16,8 +16,9 @@ module softmax (
     input  wire        s_we,
     input  wire [3:0]  s_addr,
     input  wire [31:0] s_data,
-    input  wire        n_we,
-    input  wire [4:0]  n_data,
+    input  wire        n_we,           // hard precondition: write n before start. `cnt` has one
+    input  wire [4:0]  n_data,         // driver (this port), so until it is written it is X and the
+                                       // unit would hang comparing against it rather than do nothing.
     output reg         p_we,
     output reg  [3:0]  p_addr,
     output reg  [31:0] p_data,
