@@ -28,8 +28,23 @@ def words(path):
     return np.array(out, dtype=np.uint32)
 
 
+NEEDED = ["src/llm_layer.v", "tb/tb_llm_layer.v", "vectors/embd.hex", "vectors/L0.out.npy",
+          "vectors/L0.k_rope.hex", "vectors/L0.v_proj.hex", "vectors/L0.attn_norm.w.hex",
+          "vectors/L0.ffn_norm.w.hex", "vectors/rope_cos.hex", "vectors/rope_sin.hex",
+          "vectors/weights/blk.0.attn_q.weight.qs.hex"]
+
+
 def main():
     project = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("work/llm-accel")
+    missing = [f for f in NEEDED if not (project / f).exists()]
+    if missing:
+        print(f"{project} is not a project this check can run: missing {len(missing)} of {len(NEEDED)} "
+              f"files, first {missing[0]}.")
+        print("This is the only checker that needs a project: it runs a whole layer against mini32's")
+        print("vectors. Build one with the README's reproduction steps (make_mini32, project_init,")
+        print("make_test_vectors, gen_norm, gen_rope), or pass the path to one:")
+        print("  python examples/llm-accelerator/check_llm_layer.py work/llm-accel")
+        return 2
     src, tb = project / "src", project / "tb"
     sim = project / "build" / "sim"
     sim.mkdir(parents=True, exist_ok=True)

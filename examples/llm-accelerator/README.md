@@ -32,6 +32,11 @@ instantiate any of them yet.
 | `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
 | build | sky130A at 20 MHz: see [Signoff](#signoff) |
 
+The suite is thirteen unit checkers plus one integration check: the units each run in a temporary
+directory and need only `iverilog`, while `check_llm_layer.py` runs a whole layer against a project's
+mini32 vectors and is the only one that needs one, which is the split to keep in mind when judging what
+CI can guarantee.
+
 The norm and RoPE stage tests are 32-wide: `rmsnorm.v` takes 32 values and `rope.v` 2 heads of 16, so
 they only reproduce against a 32-wide model such as mini32, and `gen_norm.py` and `gen_rope.py` must be
 given the same gguf as `make_test_vectors` (against a 64-wide model's vectors the RoPE stage fails at
