@@ -91,6 +91,12 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   timing, `bitstream` = the whole flow. `cts` is the cheap place to find a clock that is too fast: the post-CTS `wns.max.rpt` has
   the answer before routing, DRC and LVS run, and before the post-CTS resizer spends its time on a path it cannot fix.
   Signed-off GDSII lands in `build/librelane/runs/run/final/`.
+- **Resuming a killed flow.** A sky130A flow to `bitstream` takes hours on a large design, and `timeout_seconds` defaults
+  to one: `build(until="bitstream", timeout_seconds=28800)` is the honest setting for anything past ~50k cells, and
+  `build(..., resume=true)` continues from the last step LibreLane finished instead of restarting from RTL — it keeps
+  `build/librelane/runs/run` and drops `--overwrite`, so LibreLane loads the state it left ("Using existing run"). A run
+  that times out returns `partial: true`, `missing_stages` and a hint, because the reports on disk then describe the steps
+  that finished, not a signed-off chip: a killed run can carry area and power from a flow that never reached DRC and LVS.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
   per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
   it reports (`corner`, the typical one), gives every corner's total in `total_w_by_corner` and every corner's full row in

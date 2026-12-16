@@ -274,6 +274,27 @@ def test_macro_layout_and_config(env, fake_pdk, monkeypatch):
     assert "--to Checker.LintErrors" in " ".join(asic.build_steps(p, p.design_files(), "rtl", [])[0].argv)
 
 
+@needs_librelane
+def test_build_resume_keeps_the_run_and_omits_overwrite(env):
+    """A killed sky130A flow continues from its last completed step instead of restarting from RTL."""
+    tools.project_init("r", toolchain="asic", part="sky130A", top="top")
+    p = config.Project.load("r")
+    (p.root / "src" / "top.v").write_text("module top(input clk, output q); reg r; always @(posedge clk) r <= ~r; assign q = r; endmodule\n")
+    p.build.joinpath("librelane", "runs", "run", "final").mkdir(parents=True)
+    marker = p.build / "librelane" / "runs" / "run" / "final" / "keep.txt"
+    marker.write_text("state LibreLane will reload\n")
+
+    steps = asic.build_steps(p, p.design_files(), "bitstream", [], resume=True)
+    argv = " ".join(steps[0].argv)
+    assert "--overwrite" not in argv
+    assert steps[0].cwd == p.build / "librelane"
+    assert marker.is_file()                                    # the run dir survived the step being built
+
+    fresh = " ".join(asic.build_steps(p, p.design_files(), "bitstream", [])[0].argv)
+    assert "--overwrite" in fresh
+    assert not marker.exists()                                 # a fresh build does clear it
+
+
 def test_model_fix_and_slew_relaxation():
     model = "module m;\n  // All inputs are registers\n  always @(posedge c) $display(mem[a]);\nreg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];\n  always @(negedge c) x = 1;\nendmodule\n"
     fixed = asic.fix_model_order(model)

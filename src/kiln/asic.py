@@ -436,24 +436,32 @@ def _check_inputs(p: Project, ss: SourceSet, until: str, constraint_files: list[
 
 
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
-              ignore_failure: bool = False) -> Step:
-    """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run)."""
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
+              ignore_failure: bool = False, resume: bool = False) -> Step:
+    """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run).
+
+    With `resume` the existing run is kept and `--overwrite` is left out: LibreLane then loads the last
+    completed step's state and continues from there, which turns a killed 6-hour sky130A flow into the
+    remaining steps instead of a rebuild from RTL.
+    """
+    if not resume:
+        shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
     config = work / "config.json"
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
-    argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--overwrite", "--hide-progress-bar",
+    argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
+    if not resume:
+        argv.insert(4, "--overwrite")
     to = "KLayout.Render" if until == "bitstream" and p.cfg["macros"] else _TO[until]
     if to:
         argv += ["--to", to]
     return Step(name, in_env(argv), work, ignore_failure)
 
 
-def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path]) -> list[Step]:
+def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], resume: bool = False) -> list[Step]:
     """One LibreLane run, as far as `until` says. Writes build/librelane/config.json; cwd is build/librelane."""
     pdk = _check_inputs(p, ss, until, constraint_files)
-    return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk)]
+    return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk, resume=resume)]
 
 
 # ---------------------------------------------------------------- sweeps

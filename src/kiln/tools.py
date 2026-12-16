@@ -100,6 +100,10 @@ def _base(p: Project, job: Job, require_marker: bool) -> tuple[str, dict[str, An
     }
     if job.status == "timeout":
         res["error"] = "Timed out and was killed. Raise timeout_seconds or simplify the design."
+        if tc == "asic":
+            res["error"] += (" A sky130A flow to bitstream usually needs several hours (synthesis alone is minutes at "
+                             "100k+ cells): pass timeout_seconds=28800, and build(until=..., resume=true) to continue "
+                             "from the last completed step instead of starting over.")
     elif job.status == "succeeded" and not completed:
         res["error"] = "The tool exited without reporting completion; see log_tail."
     if not ok:
@@ -549,7 +553,8 @@ def simulate(
 
 
 @tool
-def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
+def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT,
+          resume: bool = False) -> dict:
     """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'cts', 'impl' (place & route), 'bitstream'.
 
     Vivado, or yosys + nextpnr + the packer with an open-source toolchain. With 'asic' (LibreLane): 'rtl' =
@@ -560,16 +565,25 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
     `macros` the flow ends at KLayout's GDS and render, and DRC / LVS are not run);
     its results are area, timing (wns_ns setup, whs_ns hold, per corner), power and signoff. Returns errors/warnings with
     file:line, resource utilisation, timing (wns, timing_met) and, for Vivado, power. Implementation
-    can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...).
+    can take many minutes: if status is 'running', poll job_status(job_id, wait_seconds=...); the CLI itself
+    blocks for the whole timeout_seconds, so wait_seconds only bounds one tool call.
     Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf; clock_mhz;
     asic: clock_mhz or an .sdc).
+
+    With `resume` an interrupted ASIC run continues from its last completed step instead of restarting from
+    RTL: build/librelane/runs/run is kept and LibreLane loads the state it left. A sky130A flow to bitstream
+    can take hours (synthesis alone is minutes at 100k+ cells), so raise timeout_seconds for it, and resume
+    after a kill rather than paying for the same steps twice. When a run times out, `results` describes the
+    steps that did finish and is marked `partial: true` with the stages still missing, because a partial run
+    can carry signoff numbers from a flow that never reached DRC and LVS.
     """
     p = Project.load(project)
     ecp = p.cfg["toolchain"] != "vivado"
     is_asic = p.cfg["toolchain"] == "asic"
     if is_asic:
-        steps = asic.build_steps(p, p.design_files(), until, p.constraint_files()[0])
-        _clear_outputs(p)
+        steps = asic.build_steps(p, p.design_files(), until, p.constraint_files()[0], resume=resume)
+        if not resume:
+            _clear_outputs(p)
     elif ecp:
         ss = p.design_files()
         steps = oss.build_steps(p, ss, until, p.build / "scripts" / f"build_{until}.ys")
@@ -588,6 +602,14 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
         if is_asic:
             res["stages_completed"] = asic.stages_completed(p)
             res["results"] = asic.results(p, until=until)
+            if job.status == "timeout":
+                # The reports on disk belong to the steps that finished, which may stop before DRC / LVS.
+                res["partial"] = True
+                res["missing_stages"] = [s for s in ([until] if until not in res["stages_completed"] else [])]
+                res["results"]["partial"] = True
+                res["hint"] = ("Timed out mid-flow: the numbers above are from the steps that finished, not a "
+                               "signed-off run. Call build(until=..., resume=true) to continue from the last "
+                               "completed step, and raise timeout_seconds for the remaining work.")
             if res["ok"] and until not in res["stages_completed"]:   # exit 0 but the run never reached the stage asked for
                 res["ok"] = False
                 res["error"] = f"LibreLane exited without completing stage {until!r}; see log_tail."
@@ -956,7 +978,9 @@ def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_t
 def job_status(job_id: str, wait_seconds: float = 0) -> dict:
     """Poll a job from build/simulate/etc. With wait_seconds, blocks until it finishes or the time passes.
 
-    Returns the same final result as the original call once done. A job started by another kiln process
+    One call waits at most 600 s however large wait_seconds is, so a long build needs several polls; the
+    `kiln` CLI, by contrast, waits for the whole timeout the build was given. Returns the same final result
+    as the original call once done. A job started by another kiln process
     (a `kiln call` that outlived its caller) is reported from its build/jobs/<id>.json record: status,
     times and the log path, without the result itself, and it cannot be cancelled from here.
     """
