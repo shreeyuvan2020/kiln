@@ -119,8 +119,8 @@ module llm_layer (
     wire        ah_req, ah_owe, ah_done, ah_consume;
     wire [3:0]  ah_oa;
     wire [31:0] ah_od;
-    reg  [31:0] ah_data;
-    reg  [5:0]  att_idx;
+    wire [31:0] ah_data;
+    reg  [127:0] att_sel;
     reg         head;
     attention_head u_head (
         .clk(clk), .rst(rst), .start(ah_start),
@@ -138,12 +138,42 @@ module llm_layer (
     silu_mul u_silu (.clk(clk), .rst(rst), .start(sl_start), .g(sl_g), .u(sl_u), .y(sl_y), .done(sl_done));
 
     // the head's stream: 16 k values per key, then 16 dimensions of values, keys innermost
-    always @* begin
-        if (att_idx < 6'd16)       ah_data = k0[{head, att_idx[3:0]}];
-        else if (att_idx < 6'd32)  ah_data = k1[{head, att_idx[3:0]}];
-        else if (att_idx[0])       ah_data = v1[{head, att_idx[4:1]}];
-        else                       ah_data = v0[{head, att_idx[4:1]}];
-    end
+    //
+    // `att_sel` is a one-hot walker over the 64 stream slots for the current head, 128 bits so the
+    // head is folded into the walker: slots 0..63 are head 0's entries, 64..127 are head 1's, and
+    // every bit reads a fixed array entry. As a 6-bit index the low bit drove every read mux in
+    // k0/k1/v0/v1 (~18k loads); as a 2:1 select the head bit still drove 64 entries (~2k loads).
+    // Each bit now drives 32 AND gates and the slots OR together in a four-level tree.
+    wire [31:0] sl [0:127];
+    wire [31:0] r1 [0:31];
+    wire [31:0] r2 [0:7];
+    wire [31:0] r3 [0:1];
+    genvar gi;
+    generate
+        for (gi = 0; gi < 128; gi = gi + 1) begin : g_slot
+            if (gi < 16)
+                assign sl[gi] = k0[gi % 16] & {32{att_sel[gi]}};
+            else if (gi < 32)
+                assign sl[gi] = k1[gi % 16] & {32{att_sel[gi]}};
+            else if (gi < 64)
+                assign sl[gi] = (gi % 2) ? (v1[(gi % 32) / 2] & {32{att_sel[gi]}})
+                                         : (v0[(gi % 32) / 2] & {32{att_sel[gi]}});
+            else if (gi < 80)
+                assign sl[gi] = k0[16 + (gi % 16)] & {32{att_sel[gi]}};
+            else if (gi < 96)
+                assign sl[gi] = k1[16 + (gi % 16)] & {32{att_sel[gi]}};
+            else
+                assign sl[gi] = (gi % 2) ? (v1[16 + ((gi % 32) / 2)] & {32{att_sel[gi]}})
+                                         : (v0[16 + ((gi % 32) / 2)] & {32{att_sel[gi]}});
+        end
+        for (gi = 0; gi < 32; gi = gi + 1)
+            assign r1[gi] = sl[4*gi] | sl[4*gi+1] | sl[4*gi+2] | sl[4*gi+3];
+        for (gi = 0; gi < 8; gi = gi + 1)
+            assign r2[gi] = r1[4*gi] | r1[4*gi+1] | r1[4*gi+2] | r1[4*gi+3];
+        for (gi = 0; gi < 2; gi = gi + 1)
+            assign r3[gi] = r2[4*gi] | r2[4*gi+1] | r2[4*gi+2] | r2[4*gi+3];
+    endgenerate
+    assign ah_data = r3[0] | r3[1];
 
     // ---- sequencer
     localparam [4:0] S_IDLE = 5'd0,  S_N1S = 5'd1,  S_N1 = 5'd2,   S_MVA = 5'd3,  S_MVR = 5'd4,
@@ -183,7 +213,7 @@ module llm_layer (
             r <= 5'd0;
             step <= 5'd0;
             mv_resid <= 1'b0;
-            att_idx <= 6'd0;
+            att_sel <= 128'd0;
             head <= 1'b0;
             rp_dst <= 1'b0;
             eps_done <= 1'b0;
@@ -294,7 +324,7 @@ module llm_layer (
                         i <= i + 6'd1;
                     end else begin
                         i <= 6'd0;
-                        att_idx <= 6'd0;
+                        att_sel <= head ? {64'd1, 64'd0} : {64'd0, 64'd1};
                         st <= S_ATW;
                     end
                 end
@@ -304,7 +334,7 @@ module llm_layer (
                     st <= S_ATC;
                 end
                 S_ATC: begin
-                    if (ah_consume) att_idx <= att_idx + 6'd1;
+                    if (ah_consume) att_sel <= {att_sel[126:0], 1'b0};
                     if (ah_owe) o[{head, ah_oa}] <= ah_od;
                     if (ah_done) st <= S_RS;
                 end
