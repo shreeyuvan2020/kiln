@@ -275,7 +275,50 @@ shared the caller's loop variable clobbers its counter and runs the frame loops 
 transmitter that drives each bit at the start of its period needs a ninth transition for bit 7, or the
 stop bit starts one bit early.
 
-## Signoff
+## Signoff: the layer top (10 MHz)
+
+`llm_layer.v` — the whole layer, seven projections, two attention heads, norm, RoPE, softmax and
+SwiGLU — built with `build(until="bitstream")` at `clock_mhz` 10 on sky130A, `FP_CORE_UTIL` 30, no
+macros. The flow took 22,426 s (6 h 14 min) and finished `ok`.
+
+| | |
+|---|---|
+| Clock | 10 MHz (100 ns period), `clock_mhz` 10 |
+| Die / core | 2350.085 x 2360.805 um (5.548 mm^2) / 5.464 mm^2 |
+| Instances | 1,175,663: 270,325 standard cells (27,415 sequential), 905,338 fill, 77,920 tap, 2,284 antenna, 27,300 hold buffers, 51,518 timing-repair buffers; 2.3115 mm^2 of cell area |
+| Setup | met at tt and ff (+43.5 to +46.2 ns tt, +64.6 to +66.5 ns ff); **missed at all three ss corners**: -8.97 (min_ss), -11.36 (nom_ss), -13.67 ns (max_ss), TNS -3.08 us. fmax_ss is about 8.8 MHz |
+| Hold | WHS 0 (met) at all nine corners, worst slack +0.0577 ns |
+| DRC | Magic 0, KLayout 0, router 0 |
+| LVS | 0 errors; Netgen matches uniquely, 190,768 devices and 190,381 nets in each circuit |
+| Antenna | 0 violating nets, 0 violating pins, 446 antenna diodes |
+| XOR | 0 differences between the Magic and KLayout streamouts |
+| Power | 24.45 mW at nom_tt_025C_1v80 (typical); 20.28 mW (min_ss) to 28.80 mW (max_ff) across the nine corners |
+| Slew / cap / fanout | 49,009 / 450 / 628 violations, reported and not part of signoff |
+
+`power__total` in `metrics.json` is the max_ff corner, 28.80 mW, not the typical figure: the 24.45 mW
+above is nom_tt from `<sta-step>/nom_tt_025C_1v80/power.rpt`. Same rule as the pin-level design below.
+
+The ss shortfall is one mux, not the arithmetic. The worst path is `att_idx[0]`, one bit of the
+attention stream counter, driving the head's `ah_data` 4-way 32-entry 32-bit read: about 18k loads,
+which the resizer answers with a chain of eight buffers costing 8 ns at ss before any logic. The fix
+is a one-hot registered select or a real memory for k/v, and it is outstanding; the arithmetic units
+are bit-exact and the flow reaches DRC, LVS and antenna clean, so this is a performance defect with a
+known cause rather than an unfinished design.
+
+GDS `runs/run/final/gds/llm_layer.gds`, sha256 `073f4b9c92d6b023dccc1c5b4f1ea65212f22b9983b1f23799910b1e77a7babd`;
+the routed DEF is `a2d1dd2063e4dc815945a51fcb8ded73e3d254c5d07ef178a07017e9e064ab20`. An earlier run of
+the same netlist produced a GDS of the same size whose hash differs in 456 bytes, all of them BGNSTR
+creation/modification timestamps, with a byte-identical DEF — so place-and-route is deterministic and
+the GDS hash is not, which is worth knowing before anyone treats a GDS hash as a design identity.
+
+`shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds and signoff (DRC, LVS,
+antenna); it fails timing (the ss shortfall above), `die_size` (the check wants exactly the wrapper's
+2920 x 3520 um box; this die is 2350 x 2361 um, inside the slot's area but not its shape) and
+`top_module` (the top is `llm_layer`, not `user_project_wrapper`). Fitting the slot is necessary but
+not sufficient: this top takes a streaming weight bus from a host, so it needs a Caravel shell and a
+bus bridge over SPI or similar, neither of which exists yet.
+
+## Signoff: the pin-level design (20 MHz)
 
 Built with `kiln call build '{"project":"llm-accel","until":"bitstream"}'` at `clock_mhz` 20 on
 sky130A, `FP_CORE_UTIL` 30, no macros.
