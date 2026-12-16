@@ -67,8 +67,12 @@ module matvec_block (
         .d_we(qt_dw), .d_data(qt_dd), .q_we(qt_qw), .q_sel(qt_qs), .q_data(qt_qd), .done(qt_done)
     );
 
+    // Synthesis drops `initial`, so this only keeps simulation defined. What actually keeps aq_r and
+    // ad_r defined in silicon is the order of the sequencer: the quantiser writes every block and the
+    // scale before start, and the engine samples them at start. If that order ever changes, simulation
+    // will still pass and the chip will not.
     initial begin
-        aq_r = 1280'd0;                         // read before the first row is written; 0 means +0
+        aq_r = 1280'd0;
         ad_r = 80'd0;
     end
 
