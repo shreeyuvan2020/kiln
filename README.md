@@ -97,7 +97,10 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   `build/librelane/runs/run`, drops `--overwrite`, and passes `--from <step>` — the id is read from the run's own
   `flow.log`, because an existing run only supplies LibreLane's starting state: without `--from` every step is
   executed again on top of it, which looks like a resume in the log ("Using existing run", "Using state at …") and
-  is not one. If the kill landed between steps, the last started step is re-run rather than guessing the next one's id.
+  is not one. A composite step logs its substeps too, and only the parent's id is a legal `--from` target, so
+  the substep lines are skipped and `OpenROAD.RepairAntennas`, not `OpenROAD.DiodeInsertion`, is named; a log
+  line whose directory was removed by hand is skipped as well. If the kill landed between steps, the last
+  started top-level step is re-run rather than guessing the next one's id.
   A run that times out returns `partial: true`, `missing_stages` and a hint, because the reports on disk then describe
   the steps that finished, not a signed-off chip: a killed run can carry area and power from a flow that never reached
   DRC and LVS.

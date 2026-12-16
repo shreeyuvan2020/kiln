@@ -303,19 +303,27 @@ def test_resume_point_names_the_step_that_did_not_finish(env):
     (run / "flow.log").write_text(
         "Running 'Yosys.Synthesis' at 'runs/run/06-yosys-synthesis'…\n"
         "Running 'OpenROAD.DiodesOnPorts' at 'runs/run/41-odb-diodesonports'…\n"
-        "Running 'OpenROAD.RepairAntennas' at 'runs/run/42-openroad-repairantennas'…\n")
+        "Running 'OpenROAD.RepairAntennas' at 'runs/run/42-openroad-repairantennas'…\n"
+        "Running 'OpenROAD.DiodeInsertion' at 'runs/run/42-openroad-repairantennas/1-openroad-diodeinsertion'…\n")
     for done in ("06-yosys-synthesis", "41-odb-diodesonports"):
         (run / done).mkdir()
         (run / done / "state_out.json").write_text("{}")
-    (run / "42-openroad-repairantennas").mkdir()               # a composite step: no state_out.json of its own
+    # a composite step: substep directories, no state_out.json of its own
+    (run / "42-openroad-repairantennas" / "1-openroad-diodeinsertion").mkdir(parents=True)
 
+    # the substep id is not in the flow's step list, so the parent is the legal --from target
     assert asic.resume_point(work) == "OpenROAD.RepairAntennas"
 
-    # every started step finished: the last one is re-run rather than guessing the next step's id
+    # every started step finished: the last top-level one is re-run rather than guessing the next id
     (run / "42-openroad-repairantennas" / "state_out.json").write_text("{}")
     assert asic.resume_point(work) == "OpenROAD.RepairAntennas"
 
-    assert asic.resume_point(env / "nowhere") is None          # no log, nothing to resume from
+    # a line whose directory was removed by hand is not an unfinished step
+    (run / "42-openroad-repairantennas" / "state_out.json").unlink()
+    shutil.rmtree(run / "42-openroad-repairantennas")
+    assert asic.resume_point(work) == "OpenROAD.DiodesOnPorts"   # finished, so it is the fallback
+
+    assert asic.resume_point(env / "nowhere") is None             # no log, nothing to resume from
 
 
 def test_model_fix_and_slew_relaxation():

@@ -441,20 +441,32 @@ def resume_point(work: Path) -> str | None:
     LibreLane executes every step unless `--from` names one: an existing run directory only supplies the
     starting state, so `--overwrite` off is not enough to resume and the id has to come from somewhere.
     The flow log has it — each step logs `Running '<id>' at 'runs/run/<NN>-<slug>'` — and the last started
-    step whose directory has no state_out.json is the one that did not finish. If every started step
-    finished (the kill landed between steps), that last step is returned and is simply re-run: one step is
-    cheap next to re-running the flow, and the alternative is guessing the next step's id.
+    step whose directory has no state_out.json is the one that did not finish.
+
+    Two things the log alone gets wrong. A composite step logs its substeps too, as
+    `runs/run/<NN>-<slug>/<M>-<subslug>`, and only the parent's id is a legal `--from` target: a substep
+    id is not in the flow's step list, so it is skipped and the parent is returned. And a line can outlive
+    its directory (someone cleaned the run up by hand), which would look like an unfinished step: a line
+    whose top-level directory is missing is skipped as well. If every started step finished, the last
+    top-level one is returned and simply re-run: one step is cheap next to re-running the flow, and the
+    alternative is guessing the next step's id.
     """
     log = work / "runs" / RUN_TAG / "flow.log"
     if not log.is_file():
         return None
     started = re.findall(r"^Running '([^']+)' at '([^']+)'", log.read_text(errors="replace"), re.M)
-    if not started:
-        return None
+    fallback: str | None = None
     for step_id, rel in reversed(started):
-        if not (work / rel / "state_out.json").is_file():
+        if len(Path(rel).parts) > 3:                  # runs/run/<NN>-slug/<M>-subslug: a substep
+            continue
+        d = work / rel
+        if not d.is_dir():                            # a log line whose directory was removed
+            continue
+        if fallback is None:
+            fallback = step_id
+        if not (d / "state_out.json").is_file():
             return step_id
-    return started[-1][0]
+    return fallback
 
 
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
