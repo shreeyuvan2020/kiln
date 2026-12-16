@@ -20,6 +20,16 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tcl yosys nextpnr-ecp5 fpga-trellis nextpnr-ice40 fpga-icestorm iverilog
       - run: pip install -e '.[dev]'
       - run: pytest -q -rs
+      # The accelerator's RTL checkers are iverilog-only and use temp dirs, so they run on the
+      # interpreter matrix like pytest does. check_llm_layer.py is left out on purpose: it is the one
+      # integration check that needs a project with mini32 vectors, which the README builds by hand.
+      - name: Accelerator RTL checkers
+        run: |
+          for c in examples/llm-accelerator/check_*.py; do
+            case "$c" in *check_llm_layer.py) echo "skipping $c (needs a project)"; continue;; esac
+            echo "== $c"
+            python "$c"
+          done
 
   # The asic toolchain's real flow: LibreLane from the FOSSi Foundation's Nix binary cache (without the cache, Nix
   # builds yosys, OpenROAD and KLayout from source), pinned to the revision the tests were written against.
