@@ -295,6 +295,29 @@ def test_build_resume_keeps_the_run_and_omits_overwrite(env):
     assert not marker.exists()                                 # a fresh build does clear it
 
 
+def test_resume_point_names_the_step_that_did_not_finish(env):
+    """Without --from LibreLane re-executes every step, so the id has to come from the flow log."""
+    work = env / "build" / "librelane"
+    run = work / "runs" / "run"
+    run.mkdir(parents=True)
+    (run / "flow.log").write_text(
+        "Running 'Yosys.Synthesis' at 'runs/run/06-yosys-synthesis'…\n"
+        "Running 'OpenROAD.DiodesOnPorts' at 'runs/run/41-odb-diodesonports'…\n"
+        "Running 'OpenROAD.RepairAntennas' at 'runs/run/42-openroad-repairantennas'…\n")
+    for done in ("06-yosys-synthesis", "41-odb-diodesonports"):
+        (run / done).mkdir()
+        (run / done / "state_out.json").write_text("{}")
+    (run / "42-openroad-repairantennas").mkdir()               # a composite step: no state_out.json of its own
+
+    assert asic.resume_point(work) == "OpenROAD.RepairAntennas"
+
+    # every started step finished: the last one is re-run rather than guessing the next step's id
+    (run / "42-openroad-repairantennas" / "state_out.json").write_text("{}")
+    assert asic.resume_point(work) == "OpenROAD.RepairAntennas"
+
+    assert asic.resume_point(env / "nowhere") is None          # no log, nothing to resume from
+
+
 def test_model_fix_and_slew_relaxation():
     model = "module m;\n  // All inputs are registers\n  always @(posedge c) $display(mem[a]);\nreg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];\n  always @(negedge c) x = 1;\nendmodule\n"
     fixed = asic.fix_model_order(model)

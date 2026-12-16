@@ -435,13 +435,34 @@ def _check_inputs(p: Project, ss: SourceSet, until: str, constraint_files: list[
     return pdk
 
 
+def resume_point(work: Path) -> str | None:
+    """The step id to hand LibreLane's `--from`, read from the run's own flow log.
+
+    LibreLane executes every step unless `--from` names one: an existing run directory only supplies the
+    starting state, so `--overwrite` off is not enough to resume and the id has to come from somewhere.
+    The flow log has it — each step logs `Running '<id>' at 'runs/run/<NN>-<slug>'` — and the last started
+    step whose directory has no state_out.json is the one that did not finish. If every started step
+    finished (the kill landed between steps), that last step is returned and is simply re-run: one step is
+    cheap next to re-running the flow, and the alternative is guessing the next step's id.
+    """
+    log = work / "runs" / RUN_TAG / "flow.log"
+    if not log.is_file():
+        return None
+    started = re.findall(r"^Running '([^']+)' at '([^']+)'", log.read_text(errors="replace"), re.M)
+    if not started:
+        return None
+    for step_id, rel in reversed(started):
+        if not (work / rel / "state_out.json").is_file():
+            return step_id
+    return started[-1][0]
+
+
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
               ignore_failure: bool = False, resume: bool = False) -> Step:
     """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run).
 
-    With `resume` the existing run is kept and `--overwrite` is left out: LibreLane then loads the last
-    completed step's state and continues from there, which turns a killed 6-hour sky130A flow into the
-    remaining steps instead of a rebuild from RTL.
+    With `resume` the existing run is kept, `--overwrite` is left out and `--from` names the step that did
+    not finish, so LibreLane continues there instead of re-executing the flow on top of its own state.
     """
     if not resume:
         shutil.rmtree(work, ignore_errors=True)
@@ -450,7 +471,11 @@ def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
-    if not resume:
+    if resume:
+        frm = resume_point(work)
+        if frm:
+            argv += ["--from", frm]
+    else:
         argv.insert(4, "--overwrite")
     to = "KLayout.Render" if until == "bitstream" and p.cfg["macros"] else _TO[until]
     if to:
