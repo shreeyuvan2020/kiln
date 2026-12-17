@@ -294,6 +294,19 @@ def test_set_config_null_resets_to_default(env, counter):
     assert tools.get_config(counter)["config"]["jobs"] == 4
 
 
+def test_set_config_merges_into_the_asic_object(env, counter):
+    """Adding one LibreLane variable must not drop the others: replacing asic wholesale is a silent wipe."""
+    tools.set_config(counter, {"asic": {"FP_CORE_UTIL": 30, "SYNTH_ELABORATE_ONLY": True}})
+    tools.set_config(counter, {"asic": {"GRT_ANTENNA_REPAIR_JUMPER_ONLY": True}})
+    asic = tools.get_config(counter)["config"]["asic"]
+    assert asic == {"FP_CORE_UTIL": 30, "SYNTH_ELABORATE_ONLY": True, "GRT_ANTENNA_REPAIR_JUMPER_ONLY": True}
+    # a nested value still replaces that entry, and null still clears the whole key
+    tools.set_config(counter, {"asic": {"FP_CORE_UTIL": 45}})
+    assert tools.get_config(counter)["config"]["asic"]["FP_CORE_UTIL"] == 45
+    tools.set_config(counter, {"asic": None})
+    assert tools.get_config(counter)["config"]["asic"] == {}
+
+
 def test_get_config_warnings(env):
     tools.project_init("w")
     w = tools.get_config("w")["warnings"]

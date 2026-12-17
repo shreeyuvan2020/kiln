@@ -104,6 +104,13 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   A run that times out returns `partial: true`, `missing_stages` and a hint, because the reports on disk then describe
   the steps that finished, not a signed-off chip: a killed run can carry area and power from a flow that never reached
   DRC and LVS.
+- **Antenna repair can crash OpenROAD.** On a design with thousands of antenna nets (a 178k-cell layer: 2426
+  jumpers, 1594 diodes) `OpenROAD.RepairAntennas` died with `[GRT-0183] Net …: heap underflow during 3D maze
+  routing`, reproducibly on the same two-pin net. `GRT_ANTENNA_REPAIR_ITERS=1` and `GRT_ALLOW_CONGESTION=true`
+  both failed identically; `GRT_ANTENNA_REPAIR_JUMPER_ONLY=true` gets past it, letting detailed routing do the
+  diode repair under `DRT_ANTENNA_REPAIR_ITERS`. At 3 the flow reaches zero routing violations but stops with 11
+  antenna violations because the iteration cap runs out, so raise it (6 or more) if the antenna count has to be
+  zero. Both go in the `asic` object.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
   per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
   it reports (`corner`, the typical one), gives every corner's total in `total_w_by_corner` and every corner's full row in

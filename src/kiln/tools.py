@@ -377,6 +377,8 @@ def set_config(project: str, updates: dict[str, Any]) -> dict:
     Keys: name, toolchain (vivado | ecp5 | ice40 | gowin | asic), part, clock_mhz (open-source flows), top, sources, constraints, include_dirs, sim_sources, sim_top, vhdl2008,
     generics, defines, out_of_context, directives {synth,opt,place,phys_opt,route}, phys_opt,
     flatten_hierarchy, jobs, sim_unisim, asic (LibreLane variables, e.g. {"FP_CORE_UTIL": 30}), macros (asic: SRAM macros, see list_parts).
+    The dict-valued keys (asic, directives, generics, defines, macros) merge into what is there, so adding one
+    LibreLane variable or one macro keeps the rest; a nested value replaces that entry, and null clears the whole key.
     """
     root = resolve_project_dir(project)
     Project.load(project)  # also checks the existing file is sane
@@ -385,6 +387,8 @@ def set_config(project: str, updates: dict[str, Any]) -> dict:
     for k, v in updates.items():
         if v is None:
             raw.pop(k, None)
+        elif isinstance(v, dict) and isinstance(raw.get(k), dict) and isinstance(DEFAULTS.get(k), dict):
+            raw[k] = {**raw[k], **v}          # add the key without dropping the ones already set
         else:
             raw[k] = v
     unknown = sorted(set(raw) - set(DEFAULTS))
