@@ -64,7 +64,9 @@ MACRO_LOGIC_BAND_UM = 250     # default die height left above the macros for the
 ORIENTATIONS = ("N", "S", "FN", "FS")      # no 90-degree turns: the macros' LEF sizes are used as they are
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 _KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
-_STR = re.compile(r"^[A-Za-z0-9_.\-]+$")
+# A plain word, or a glob: LibreLane's EXTRA_EXCLUDED_CELLS and friends take `sky130_fd_sc_hd__clkdlybuf*`,
+# and listing eight cell names by hand to say "these eight" is how a typo gets in.
+_STR = re.compile(r"^[A-Za-z0-9_.*?\-]+$")
 INSTALL_HINT = ("Install LibreLane with Nix (https://librelane.readthedocs.io/en/stable/installation/nix_installation/), "
                 "clone https://github.com/librelane/librelane and set LIBRELANE_DIR to the clone, or start the server "
                 "inside a LibreLane environment so that `librelane` is on PATH.")
@@ -94,7 +96,9 @@ def devices() -> dict[str, Any]:
 
 
 def validate_overrides(asic: Any) -> None:
-    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / plain words / lists of those.
+    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / words / lists of those.
+
+    A word may be a glob (`sky130_fd_sc_hd__clkdlybuf*`), which LibreLane's cell-exclusion variables take.
     Strings cannot hold ':' or '/', so `dir::` and `expr::` references and absolute paths stay out."""
     def ok(v: Any) -> bool:
         if isinstance(v, bool) or v is None:
@@ -112,8 +116,8 @@ def validate_overrides(asic: Any) -> None:
             raise ToolError(f"fpga.json: asic key {k} is set from the rest of fpga.json "
                             "(top, sources, include_dirs, defines, generics, constraints, clock_mhz).")
         if not (ok(v) or isinstance(v, list) and all(ok(x) for x in v)):
-            raise ToolError(f"fpga.json: asic value for {k} must be a number, true/false, null, a plain word "
-                            "(letters, digits, _ . -) or a list of those.")
+            raise ToolError(f"fpga.json: asic value for {k} must be a number, true/false, null, a word "
+                            "(letters, digits, _ . - or a * glob) or a list of those.")
 
 
 def validate_macros(macros: Any) -> None:
