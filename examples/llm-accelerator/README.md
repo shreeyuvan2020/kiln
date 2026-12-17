@@ -279,24 +279,34 @@ stop bit starts one bit early.
 
 `llm_layer.v` — the whole layer, seven projections, two attention heads, norm, RoPE, softmax and
 SwiGLU — built with `build(until="bitstream")` at `clock_mhz` 10 on sky130A, `FP_CORE_UTIL` 30, no
-macros. The flow took 22,426 s (6 h 14 min) and finished `ok`.
+macros, and these `asic` settings: `GRT_ANTENNA_REPAIR_JUMPER_ONLY` true and `DRT_ANTENNA_REPAIR_ITERS` 6
+(without them the flow dies in antenna repair — see the ASIC section).
 
 | | |
 |---|---|
 | Clock | 10 MHz (100 ns period), `clock_mhz` 10 |
-| Die / core | 2350.085 x 2360.805 um (5.548 mm^2) / 5.464 mm^2 |
-| Instances | 1,175,663: 270,325 standard cells (27,415 sequential), 905,338 fill, 77,920 tap, 2,284 antenna, 27,300 hold buffers, 51,518 timing-repair buffers; 2.3115 mm^2 of cell area |
-| Setup | met at tt and ff (+43.5 to +46.2 ns tt, +64.6 to +66.5 ns ff); **missed at all three ss corners**: -8.97 (min_ss), -11.36 (nom_ss), -13.67 ns (max_ss), TNS -3.08 us. fmax_ss is about 8.8 MHz |
-| Hold | WHS 0 (met) at all nine corners, worst slack +0.0577 ns |
-| DRC | Magic 0, KLayout 0, router 0 |
-| LVS | 0 errors; Netgen matches uniquely, 190,768 devices and 190,381 nets in each circuit |
-| Antenna | 0 violating nets, 0 violating pins, 446 antenna diodes |
+| Die / core | 2346.975 x 2357.695 um (5.533 mm^2) / 5.451 mm^2 |
+| Instances | 1,171,608: 271,251 standard cells (27,537 sequential), 900,357 fill, 77,830 tap, 2,527 antenna; 2.317 mm^2 of cell area |
+| Setup | met at tt and ff (+47.7 to +50.3 ns tt, +66.8 to +68.6 ns ff); **missed at max_ss (-2.741 ns) and nom_ss (-0.372 ns)**, TNS -140.9 ns over 151 endpoints; min_ss passes at +2.03 ns. fmax_ss is about 9.7 MHz |
+| Hold | WHS 0 (met) at all nine corners, worst slack +0.0547 ns |
+| DRC | Magic 0, KLayout 0 (257 rules), router 0 |
+| LVS | 0 errors, 0 unmatched devices, nets or pins; Netgen reports "Circuits match uniquely" |
+| Antenna | 0 violating nets, 0 violating pins (2,527 antenna diodes); `manufacturability.antenna` Passed |
 | XOR | 0 differences between the Magic and KLayout streamouts |
-| Power | 24.45 mW at nom_tt_025C_1v80 (typical); 20.28 mW (min_ss) to 28.80 mW (max_ff) across the nine corners |
-| Slew / cap / fanout | 49,009 / 450 / 628 violations, reported and not part of signoff |
+| Power | 24.01 mW at nom_tt_025C_1v80 (typical); 19.95 mW (min_ss) to 28.27 mW (max_ff) across the nine corners |
+| Slew / cap / fanout | 51,651 / 569 / 585 violations, reported and not part of signoff |
 
-`power__total` in `metrics.json` is the max_ff corner, 28.80 mW, not the typical figure: the 24.45 mW
+`power__total` in `metrics.json` is the max_ff corner, 28.27 mW, not the typical figure: the 24.01 mW
 above is nom_tt from `<sta-step>/nom_tt_025C_1v80/power.rpt`. Same rule as the pin-level design below.
+
+This design replaces the one-hot stream pointer in the attention read. Before it (commit 6d0d4b7) the
+same layer closed at 5.548 mm^2 with ss WNS -13.67 ns, TNS -3.08 us over 768 endpoints and fmax_ss about
+8.8 MHz; the 6-bit stream index drove every read mux in k0/k1/v0/v1 (~18k loads), so the resizer answered
+with a buffer chain worth 8 ns at ss before any logic. The 128-bit one-hot walker costs 128 flops and an
+AND/OR tree (cells 270,325 -> 271,251, die slightly smaller) and moves the worst path off the mux: what
+remains is ~80 ns of `attn_score` multiply-add after `ah_data`, so the next change is a pipeline register
+on `ah_data` with a stall, or a faster mantissa adder in `fp_add`. The walker assumes exactly 64 stream
+slots per head — slots 0..63 head 0, 64..127 head 1 — so a stray extra request reads zero rather than X.
 
 The ss shortfall is one mux, not the arithmetic. The worst path is `att_idx[0]`, one bit of the
 attention stream counter, driving the head's `ah_data` 4-way 32-entry 32-bit read: about 18k loads,
@@ -305,11 +315,13 @@ is a one-hot registered select or a real memory for k/v, and it is outstanding; 
 are bit-exact and the flow reaches DRC, LVS and antenna clean, so this is a performance defect with a
 known cause rather than an unfinished design.
 
-GDS `runs/run/final/gds/llm_layer.gds`, sha256 `073f4b9c92d6b023dccc1c5b4f1ea65212f22b9983b1f23799910b1e77a7babd`;
-the routed DEF is `a2d1dd2063e4dc815945a51fcb8ded73e3d254c5d07ef178a07017e9e064ab20`. An earlier run of
-the same netlist produced a GDS of the same size whose hash differs in 456 bytes, all of them BGNSTR
-creation/modification timestamps, with a byte-identical DEF — so place-and-route is deterministic and
-the GDS hash is not, which is worth knowing before anyone treats a GDS hash as a design identity.
+GDS `runs/run/final/gds/llm_layer.gds`, 367,545,850 bytes, sha256
+`c32d8b99a661b736aac19d486f28230d10d1fd9a81a2ecd91c47074600e7ed88`; read back from the file: top cell
+`llm_layer`, 137 cells, 1 nm database unit, 2346.975 x 2357.695 um, 56,184,939 shapes. The previous
+design's GDS (6d0d4b7) was `073f4b9c…`, and an earlier run of *that* netlist produced the same size with
+456 differing bytes, all BGNSTR creation/modification timestamps, with a byte-identical DEF — so
+place-and-route is deterministic and the GDS hash is not, which is worth knowing before anyone treats a
+GDS hash as a design identity.
 
 `shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds and signoff (DRC, LVS,
 antenna); it fails timing (the ss shortfall above), `die_size` (the check wants exactly the wrapper's
