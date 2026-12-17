@@ -558,7 +558,7 @@ def simulate(
 
 @tool
 def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT,
-          resume: bool = False) -> dict:
+          resume: bool = False, from_step: str = "") -> dict:
     """Run the flow up to a stage: 'rtl' (elaborate only, fast), 'synth', 'cts', 'impl' (place & route), 'bitstream'.
 
     Vivado, or yosys + nextpnr + the packer with an open-source toolchain. With 'asic' (LibreLane): 'rtl' =
@@ -574,8 +574,10 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
     Timing is only analysed if the constraints define clocks (create_clock in .xdc; FREQUENCY in .lpf; clock_mhz;
     asic: clock_mhz or an .sdc).
 
-    With `resume` an interrupted ASIC run continues from its last completed step instead of restarting from
-    RTL: build/librelane/runs/run is kept and LibreLane loads the state it left. A sky130A flow to bitstream
+    With `resume` an interrupted ASIC run continues from the step that did not finish instead of restarting
+    from RTL: build/librelane/runs/run is kept, and `--from` names that step. `from_step` names it yourself,
+    which is how one step of a finished run is re-run with a changed setting — detailed routing with a higher
+    DRT_ANTENNA_REPAIR_ITERS, say — without paying for the whole flow again. A sky130A flow to bitstream
     can take hours (synthesis alone is minutes at 100k+ cells), so raise timeout_seconds for it, and resume
     after a kill rather than paying for the same steps twice. When a run times out, `results` describes the
     steps that did finish and is marked `partial: true` with the stages still missing, because a partial run
@@ -585,8 +587,8 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
     ecp = p.cfg["toolchain"] != "vivado"
     is_asic = p.cfg["toolchain"] == "asic"
     if is_asic:
-        steps = asic.build_steps(p, p.design_files(), until, p.constraint_files()[0], resume=resume)
-        if not resume:
+        steps = asic.build_steps(p, p.design_files(), until, p.constraint_files()[0], resume=resume, from_step=from_step)
+        if not resume and not from_step:
             _clear_outputs(p)
     elif ecp:
         ss = p.design_files()

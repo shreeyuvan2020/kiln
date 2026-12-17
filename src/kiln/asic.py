@@ -470,20 +470,24 @@ def resume_point(work: Path) -> str | None:
 
 
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
-              ignore_failure: bool = False, resume: bool = False) -> Step:
+              ignore_failure: bool = False, resume: bool = False, from_step: str = "") -> Step:
     """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run).
 
     With `resume` the existing run is kept, `--overwrite` is left out and `--from` names the step that did
     not finish, so LibreLane continues there instead of re-executing the flow on top of its own state.
+    `from_step` names that step explicitly, for re-running one step of a finished run with a changed setting
+    (say detailed routing with a higher antenna-repair cap) without paying for the whole flow again.
     """
-    if not resume:
+    if not resume and not from_step:
         shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
     config = work / "config.json"
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
-    if resume:
+    if from_step:
+        argv += ["--from", from_step]
+    elif resume:
         frm = resume_point(work)
         if frm:
             argv += ["--from", frm]
@@ -495,10 +499,11 @@ def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path
     return Step(name, in_env(argv), work, ignore_failure)
 
 
-def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], resume: bool = False) -> list[Step]:
+def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], resume: bool = False,
+                from_step: str = "") -> list[Step]:
     """One LibreLane run, as far as `until` says. Writes build/librelane/config.json; cwd is build/librelane."""
     pdk = _check_inputs(p, ss, until, constraint_files)
-    return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk, resume=resume)]
+    return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk, resume=resume, from_step=from_step)]
 
 
 # ---------------------------------------------------------------- sweeps

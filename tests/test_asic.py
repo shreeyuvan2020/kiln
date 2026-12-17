@@ -326,6 +326,23 @@ def test_resume_point_names_the_step_that_did_not_finish(env):
     assert asic.resume_point(env / "nowhere") is None             # no log, nothing to resume from
 
 
+@needs_librelane
+def test_build_from_step_reruns_one_step_of_a_finished_run(env):
+    """Re-running DRT with a changed setting must not cost the whole flow again."""
+    tools.project_init("s", toolchain="asic", part="sky130A", top="top")
+    p = config.Project.load("s")
+    (p.root / "src" / "top.v").write_text("module top(input clk, output q); reg r; always @(posedge clk) r <= ~r; assign q = r; endmodule\n")
+    p.build.joinpath("librelane", "runs", "run", "44-openroad-detailedrouting").mkdir(parents=True)
+    marker = p.build / "librelane" / "runs" / "run" / "44-openroad-detailedrouting" / "keep.txt"
+    marker.write_text("the routed state a re-run needs\n")
+
+    steps = asic.build_steps(p, p.design_files(), "bitstream", [], from_step="OpenROAD.DetailedRouting")
+    argv = " ".join(steps[0].argv)
+    assert "--from OpenROAD.DetailedRouting" in argv
+    assert "--overwrite" not in argv
+    assert marker.is_file()                                    # the finished run is kept, not cleared
+
+
 def test_model_fix_and_slew_relaxation():
     model = "module m;\n  // All inputs are registers\n  always @(posedge c) $display(mem[a]);\nreg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];\n  always @(negedge c) x = 1;\nendmodule\n"
     fixed = asic.fix_model_order(model)
