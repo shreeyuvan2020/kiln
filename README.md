@@ -117,8 +117,9 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   routing`, reproducibly on the same two-pin net. `GRT_ANTENNA_REPAIR_ITERS=1` and `GRT_ALLOW_CONGESTION=true`
   both failed identically; `GRT_ANTENNA_REPAIR_JUMPER_ONLY=true` gets past it, letting detailed routing do the
   diode repair under `DRT_ANTENNA_REPAIR_ITERS`. At 3 the flow reaches zero routing violations but stops with 11
-  antenna violations because the iteration cap runs out, so raise it (6 or more) if the antenna count has to be
-  zero. Both go in the `asic` object.
+  antenna violations because the cap runs out; at 6 it converges — 892, 196, 57, 14, 10, 0 violating nets over
+  five iterations, 2182 to 12 diodes — and `OpenROAD.CheckAntennas` reports 0 nets and 0 pins. Both settings go
+  in the `asic` object, and 6 is the number to start from on a design this size.
 - **`results`.** `area`, `timing` (`wns_ns` and `whs_ns`, the worst setup and hold slack over all corners, positive is met;
   per-corner rows; `timing_met`), `power`, `signoff` (DRC, LVS, antenna, slew / cap / fanout). `power` names the corner
   it reports (`corner`, the typical one), gives every corner's total in `total_w_by_corner` and every corner's full row in
