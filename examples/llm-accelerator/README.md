@@ -279,56 +279,73 @@ stop bit starts one bit early.
 
 `llm_layer.v` — the whole layer, seven projections, two attention heads, norm, RoPE, softmax and
 SwiGLU — built with `build(until="bitstream")` at `clock_mhz` 10 on sky130A, `FP_CORE_UTIL` 30, no
-macros, and these `asic` settings: `GRT_ANTENNA_REPAIR_JUMPER_ONLY` true and `DRT_ANTENNA_REPAIR_ITERS` 6
-(without them the flow dies in antenna repair — see the ASIC section).
+macros, and these `asic` settings: `GRT_ANTENNA_REPAIR_JUMPER_ONLY` true, `DRT_ANTENNA_REPAIR_ITERS` 6
+(without them the flow dies in antenna repair — see the ASIC section), and `EXTRA_EXCLUDED_CELLS` listing
+the eight `sky130_fd_sc_hd__clkdlybuf*` cells (`clkdlybuf4s15_{1,2}`, `clkdlybuf4s18_{1,2}`,
+`clkdlybuf4s25_{1,2}`, `clkdlybuf4s50_{1,2}`; kiln's `asic` validation takes the eight names, not a
+wildcard).
 
 | | |
 |---|---|
 | Clock | 10 MHz (100 ns period), `clock_mhz` 10 |
-| Die / core | 2346.975 x 2357.695 um (5.533 mm^2) / 5.451 mm^2 |
-| Instances | 1,171,608: 271,251 standard cells (27,537 sequential), 900,357 fill, 77,830 tap, 2,527 antenna; 2.317 mm^2 of cell area |
-| Setup | met at tt and ff (+47.7 to +50.3 ns tt, +66.8 to +68.6 ns ff); **missed at max_ss (-2.741 ns) and nom_ss (-0.372 ns)**, TNS -140.9 ns over 151 endpoints; min_ss passes at +2.03 ns. fmax_ss is about 9.7 MHz |
-| Hold | WHS 0 (met) at all nine corners, worst slack +0.0547 ns |
+| Die / core | 2357.44 x 2368.16 um (5.583 mm^2) / 5.501 mm^2 |
+| Instances | 1,210,525: 276,528 standard cells (27,537 sequential, 55,724 timing-repair buffers of which 27,410 hold buffers, 2,500 antenna cells), 933,997 fill; 2.245 mm^2 of cell area, 40.8% utilization |
+| Setup | met at all nine corners, worst **+4.114 ns at max_ss_100C_1v60** (TNS 0, 0 violations); +6.308 nom_ss, +8.308 min_ss, +52.057 max_tt, +53.245 nom_tt, +54.383 min_tt, +70.178 max_ff, +70.966 nom_ff, +71.720 min_ff. fmax_ss is about 10.4 MHz |
+| Hold | met at all nine corners, worst **+0.0133 ns at max_ff_n40C_1v95** (TNS 0, 0 violations); +0.0378 nom_ff, +0.0598 min_ff, +0.1395 max_tt, +0.1784 nom_tt, +0.2136 min_tt, +0.5398 max_ss, +0.5978 nom_ss, +0.6510 min_ss |
 | DRC | Magic 0, KLayout 0 (257 rules), router 0 |
 | LVS | 0 errors, 0 unmatched devices, nets or pins; Netgen reports "Circuits match uniquely" |
-| Antenna | 0 violating nets, 0 violating pins (2,527 antenna diodes); `manufacturability.antenna` Passed |
+| Antenna | 0 violating nets, 0 violating pins (2,500 antenna diodes); `manufacturability.antenna` Passed |
 | XOR | 0 differences between the Magic and KLayout streamouts |
-| Power | 24.01 mW at nom_tt_025C_1v80 (typical); 19.95 mW (min_ss) to 28.27 mW (max_ff) across the nine corners |
-| Slew / cap / fanout | 51,651 / 569 / 585 violations, reported and not part of signoff |
+| Power | 23.15 mW at nom_tt_025C_1v80 (typical); 19.28 mW (min_ss) to 27.28 mW (max_ff) across the nine corners |
+| Slew / cap / fanout | 51,423 / 776 / 748 violations, reported and not part of signoff |
 
-`power__total` in `metrics.json` is the max_ff corner, 28.27 mW, not the typical figure: the 24.01 mW
+`power__total` in `metrics.json` is the max_ff corner, 27.28 mW, not the typical figure: the 23.15 mW
 above is nom_tt from `<sta-step>/nom_tt_025C_1v80/power.rpt`. Same rule as the pin-level design below.
 
-This design replaces the one-hot stream pointer in the attention read. Before it (commit 6d0d4b7) the
-same layer closed at 5.548 mm^2 with ss WNS -13.67 ns, TNS -3.08 us over 768 endpoints and fmax_ss about
-8.8 MHz; the 6-bit stream index drove every read mux in k0/k1/v0/v1 (~18k loads), so the resizer answered
-with a buffer chain worth 8 ns at ss before any logic. The 128-bit one-hot walker costs 128 flops and an
-AND/OR tree (cells 270,325 -> 271,251, die slightly smaller) and moves the worst path off the mux: what
-remains is ~80 ns of `attn_score` multiply-add after `ah_data`, so the next change is a pipeline register
-on `ah_data` with a stall, or a faster mantissa adder in `fp_add`. The walker assumes exactly 64 stream
-slots per head — slots 0..63 head 0, 64..127 head 1 — so a stray extra request reads zero rather than X.
+This branch closes the 10 MHz timing the one-hot walker (8a8e0b2) left at -2.741 ns: setup moves to
++4.114 ns at max_ss (+6.86 ns) and hold stays met at +0.0133 ns. Before the walker (6d0d4b7) the same
+layer closed at 5.548 mm^2 with ss WNS -13.67 ns, TNS -3.08 us over 768 endpoints; the 6-bit stream
+index drove every read mux in k0/k1/v0/v1 (~18k loads), and the 128-bit one-hot walker (128 flops plus an
+AND/OR tree; it assumes exactly 64 stream slots per head, slots 0..63 head 0 and 64..127 head 1, so a
+stray extra request reads zero rather than X) moved the worst path onto the attention arithmetic.
 
-The ss shortfall is one mux, not the arithmetic. The worst path is `att_idx[0]`, one bit of the
-attention stream counter, driving the head's `ah_data` 4-way 32-entry 32-bit read: about 18k loads,
-which the resizer answers with a chain of eight buffers costing 8 ns at ss before any logic. The fix
-is a one-hot registered select or a real memory for k/v, and it is outstanding; the arithmetic units
-are bit-exact and the flow reaches DRC, LVS and antenna clean, so this is a performance defect with a
-known cause rather than an unfinished design.
+Two changes carry the +6.86 ns gain, and the report should be read as their sum.
 
-GDS `runs/run/final/gds/llm_layer.gds`, 367,545,850 bytes, sha256
-`c32d8b99a661b736aac19d486f28230d10d1fd9a81a2ecd91c47074600e7ed88`; read back from the file: top cell
-`llm_layer`, 137 cells, 1 nm database unit, 2346.975 x 2357.695 um, 56,184,939 shapes. The previous
-design's GDS (6d0d4b7) was `073f4b9c…`, and an earlier run of *that* netlist produced the same size with
-456 differing bytes, all BGNSTR creation/modification timestamps, with a byte-identical DEF — so
-place-and-route is deterministic and the GDS hash is not, which is worth knowing before anyone treats a
-GDS hash as a design identity.
+`fp_add.v` replaces the align add/sub and the rounding increment with Kogge-Stone prefix trees
+(`fp_add_ks33`, `fp_add_inc25`) and takes `big` from the subtract carry-out, so the carry forms in
+log2(width) levels. It is bit-exact: `check_fp_add` 2434 vectors, `check_llm_layer` 7857 cycles at
+0.000e+00, and all fourteen checkers pass. The price is area: the three 33-bit trees (same-sign add,
+aa-bb, bb-aa) cost 1,912 more cells and 14,704 um^2 at synthesis (134,852 vs 132,940 cells, 1.652 vs
+1.637 mm^2). On the old max_ss path the 33-bit add/sub carry chain was 6.46 ns standalone and about
+10.6 ns of the 56.06 ns routed `fp_add`; the rest of that path was launch/mux/opb 17.92 ns, `fp_mul`
+25.71 ns (partial products + CSA tree + 48-bit add 15.18 ns, m24 mux 1.09 ns, round/ex/pack 9.44 ns),
+the lane mux 1.16 ns, and the fp_add normalise/pack share.
 
-`shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds and signoff (DRC, LVS,
-antenna); it fails timing (the ss shortfall above), `die_size` (the check wants exactly the wrapper's
-2920 x 3520 um box; this die is 2350 x 2361 um, inside the slot's area but not its shape) and
-`top_module` (the top is `llm_layer`, not `user_project_wrapper`). Fitting the slot is necessary but
-not sufficient: this top takes a streaming weight bus from a host, so it needs a Caravel shell and a
-bus bridge over SPI or similar, neither of which exists yet.
+The larger lever is a flow setting. OpenROAD's `RepairDesignPostGPL` had been using
+`sky130_fd_sc_hd__clkdlybuf4s25_1` — a clock *delay* buffer — as its fanout buffer: 14,920 instances in
+the previous final netlist, 31 of them on the old 108.6 ns path adding 35.46 ns, with output slews of
+0.5-1.5 ns that also accounted for most of the 51,651 max-slew violations. Excluding the eight
+`clkdlybuf*` cells makes the resizer choose `buf_1`/`clkbuf_4`/`buf_2` instead (28,010 buffers in 3,902
+nets at repair; 55,724 timing-repair buffers total). The new worst path (`att_sel[55]` to
+`u_head.u_score.l[7][26]`, the same attention-score path) is 94.10 ns of data delay with no clkdlybuf:
+45 buffers of `buf_1`/`clkbuf_4`/`clkbuf_2`/`buf_2` (30.65 ns) and 88 logic cells (63.44 ns). Hold
+repair still uses `dlygate4sd3_1` (27,410 hold buffers vs 27,285 before), so the hold cell is not
+removed; the tighter hold margin (+0.0133 ns vs +0.0547 ns) is the cost of shorter data paths. Of the
++6.86 ns setup gain, the buffer-cell change is the larger share (35.46 ns of clkdlybuf delay replaced by
+ordinary buffers on the old path) and the adder the smaller (a ~10.6 ns carry-chain share of the old
+path, now six prefix levels).
+
+GDS `runs/run/final/gds/llm_layer.gds`, 374,429,964 bytes, sha256
+`a6ea9d1c0acb0f4d210b62f20d3b1cc3e6405ac563c998b5a866c80676263a21`; read back from the file: top cell
+`llm_layer`, 135 cells, 1 nm database unit, 2357.44 x 2368.16 um, 57,290,328 flattened shapes. As
+before, place-and-route is deterministic but the GDS hash is not (BGNSTR timestamps differ between runs).
+
+`shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds, signoff (DRC, LVS,
+antenna) and timing; it fails `die_size` (the check wants exactly the wrapper's 2920 x 3520 um box; this
+die is 2357 x 2368 um, inside the slot's area but not its shape) and `top_module` (the top is
+`llm_layer`, not `user_project_wrapper`). Fitting the slot is necessary but not sufficient: this top
+takes a streaming weight bus from a host, so it needs a Caravel shell and a bus bridge over SPI or
+similar, neither of which exists yet.
 
 ## Signoff: the pin-level design (20 MHz)
 
