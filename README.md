@@ -103,9 +103,12 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   started top-level step is re-run rather than guessing the next one's id.
   `build(from_step="OpenROAD.DetailedRouting")` names the step yourself, which is how one step of a *finished*
   run is re-run with a changed setting — detailed routing with a higher `DRT_ANTENNA_REPAIR_ITERS`, say — for
-  the cost of that step and the checks after it, not the flow. A resumed or re-run flow still needs a
-  `timeout_seconds` that covers the remaining steps: resuming a run killed at Netgen LVS finished in 10
-  minutes, but only after a second 4-hour timeout caught the first attempt.
+  the cost of that step and the checks after it, not the flow. It passes that step's own `state_in.json` as
+  `--with-initial-state`, because `--from` alone loads the newest `state_out.json` by mtime, which on a finished
+  run is the final state: DRT would then re-route an already-routed ODB and fail placement. A resumed or re-run
+  flow still needs a `timeout_seconds` that covers the remaining steps — resuming a run killed at Netgen LVS
+  finished in 10 minutes, but only after a second 4-hour timeout caught the first attempt, and a re-run from DRT
+  through DRC and LVS is hours rather than minutes.
   A run that times out returns `partial: true`, `missing_stages` and a hint, because the reports on disk then describe
   the steps that finished, not a signed-off chip: a killed run can carry area and power from a flow that never reached
   DRC and LVS.

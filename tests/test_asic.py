@@ -328,19 +328,27 @@ def test_resume_point_names_the_step_that_did_not_finish(env):
 
 @needs_librelane
 def test_build_from_step_reruns_one_step_of_a_finished_run(env):
-    """Re-running DRT with a changed setting must not cost the whole flow again."""
+    """Re-running DRT with a changed setting must cost one step, and must load DRT's own state."""
     tools.project_init("s", toolchain="asic", part="sky130A", top="top")
     p = config.Project.load("s")
     (p.root / "src" / "top.v").write_text("module top(input clk, output q); reg r; always @(posedge clk) r <= ~r; assign q = r; endmodule\n")
-    p.build.joinpath("librelane", "runs", "run", "44-openroad-detailedrouting").mkdir(parents=True)
-    marker = p.build / "librelane" / "runs" / "run" / "44-openroad-detailedrouting" / "keep.txt"
-    marker.write_text("the routed state a re-run needs\n")
+    run = p.build / "librelane" / "runs" / "run"
+    run.mkdir(parents=True)
+    (run / "flow.log").write_text(
+        "Running 'OpenROAD.STAMidPNR-3' at 'runs/run/47-openroad-stamidpnr-3'…\n"
+        "Running 'OpenROAD.DetailedRouting' at 'runs/run/48-openroad-detailedrouting'…\n"
+        "Running 'Misc.ReportManufacturability' at 'runs/run/81-misc-reportmanufacturability'…\n")
+    for d in ("47-openroad-stamidpnr-3", "48-openroad-detailedrouting", "81-misc-reportmanufacturability"):
+        (run / d).mkdir()
+        (run / d / "state_out.json").write_text('{"step": "%s"}' % d)
+    (run / "48-openroad-detailedrouting" / "state_in.json").write_text('{"before": "detailed routing"}')
 
     steps = asic.build_steps(p, p.design_files(), "bitstream", [], from_step="OpenROAD.DetailedRouting")
     argv = " ".join(steps[0].argv)
     assert "--from OpenROAD.DetailedRouting" in argv
     assert "--overwrite" not in argv
-    assert marker.is_file()                                    # the finished run is kept, not cleared
+    # the state before DRT, not the newest one: on a finished run the newest is the final state
+    assert f"--with-initial-state {run / '48-openroad-detailedrouting' / 'state_in.json'}" in argv
 
 
 def test_model_fix_and_slew_relaxation():

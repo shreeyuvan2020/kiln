@@ -469,6 +469,36 @@ def resume_point(work: Path) -> str | None:
     return fallback
 
 
+def step_state_before(work: Path, step_id: str) -> Path | None:
+    """The state a named step ran with: `state_in.json` of that step's lowest-ordinal directory.
+
+    `--from X` alone is not enough on a *finished* run: LibreLane's get_latest_file picks the newest
+    state_out.json by mtime, which on a complete run is the final state, so DRT would re-run on a routed,
+    filled ODB and fail placement with no legal site left for its diodes. The state X needs is the one X
+    started with, which is what X's own step directory records in state_in.json (equivalently the
+    state_out.json of the highest step before it).
+    """
+    log = work / "runs" / RUN_TAG / "flow.log"
+    if not log.is_file():
+        return None
+    dirs = []
+    for m in re.finditer(r"^Running '([^']+)' at '([^']+)'", log.read_text(errors="replace"), re.M):
+        step, rel = m.group(1), m.group(2)
+        parts = Path(rel).parts
+        if step != step_id or len(parts) > 3:          # substeps share their parent's id space
+            continue
+        try:
+            ordinal = int(parts[-1].split("-", 1)[0])
+        except ValueError:
+            continue
+        dirs.append((ordinal, rel))
+    for _, rel in sorted(dirs):                        # a step can run twice (a resume); take the first
+        state = work / rel / "state_in.json"
+        if state.is_file():
+            return state
+    return None
+
+
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
               ignore_failure: bool = False, resume: bool = False, from_step: str = "") -> Step:
     """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run).
@@ -476,7 +506,9 @@ def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path
     With `resume` the existing run is kept, `--overwrite` is left out and `--from` names the step that did
     not finish, so LibreLane continues there instead of re-executing the flow on top of its own state.
     `from_step` names that step explicitly, for re-running one step of a finished run with a changed setting
-    (say detailed routing with a higher antenna-repair cap) without paying for the whole flow again.
+    (say detailed routing with a higher antenna-repair cap) without paying for the whole flow again. Either
+    way the step's own state_in.json is passed as `--with-initial-state`: on a finished run LibreLane would
+    otherwise load the final state and re-run the step on an already-routed ODB.
     """
     if not resume and not from_step:
         shutil.rmtree(work, ignore_errors=True)
@@ -485,13 +517,13 @@ def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
-    if from_step:
-        argv += ["--from", from_step]
-    elif resume:
-        frm = resume_point(work)
-        if frm:
-            argv += ["--from", frm]
-    else:
+    frm = from_step or (resume_point(work) if resume else "")
+    if frm:
+        argv += ["--from", frm]
+        state = step_state_before(work, frm)
+        if state:
+            argv += ["--with-initial-state", str(state)]
+    elif not resume and not from_step:
         argv.insert(4, "--overwrite")
     to = "KLayout.Render" if until == "bitstream" and p.cfg["macros"] else _TO[until]
     if to:
