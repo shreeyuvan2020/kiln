@@ -37,6 +37,59 @@ function automatic [31:0] fp_add_shrink(input [31:0] x, input [7:0] d);
     end
 endfunction
 
+// ---------------------------------------------------------------- parallel-prefix adders
+// Kogge-Stone carry trees: the align add/sub and the rounding increment were the two carry
+// chains on the max_ss path, so their carries are formed in log2(width) levels instead of a
+// ripple chain. Bit for bit the same arithmetic as the operators they replace.
+function automatic [33:0] fp_add_ks33(input [32:0] a, input [32:0] b, input cin);
+    reg [32:0] g, p, p0, gn, pn, c;
+    integer i, d;
+    begin
+        g  = a & b;
+        p0 = a ^ b;
+        p  = p0;
+        for (d = 1; d < 33; d = d << 1) begin
+            gn = g;
+            pn = p;
+            for (i = d; i < 33; i = i + 1) begin
+                gn[i] = g[i] | (p[i] & g[i - d]);
+                pn[i] = p[i] & p[i - d];
+            end
+            g = gn;
+            p = pn;
+        end
+        c[0] = cin;
+        for (i = 1; i < 33; i = i + 1)
+            c[i] = g[i - 1] | (p[i - 1] & cin);
+        fp_add_ks33 = {g[32] | (p[32] & cin), p0 ^ c};
+    end
+endfunction
+
+// 24-bit increment by a single bit (the rounding add): {carry, mant + up}
+function automatic [24:0] fp_add_inc25(input [23:0] m, input up);
+    reg [23:0] g, p, p0, gn, pn, c;
+    integer i, d;
+    begin
+        g  = m & {23'd0, up};
+        p0 = m ^ {23'd0, up};
+        p  = p0;
+        for (d = 1; d < 24; d = d << 1) begin
+            gn = g;
+            pn = p;
+            for (i = d; i < 24; i = i + 1) begin
+                gn[i] = g[i] | (p[i] & g[i - d]);
+                pn[i] = p[i] & p[i - d];
+            end
+            g = gn;
+            p = pn;
+        end
+        c[0] = 1'b0;
+        for (i = 1; i < 24; i = i + 1)
+            c[i] = g[i - 1];
+        fp_add_inc25 = {g[23], p0 ^ c};
+    end
+endfunction
+
 // ---------------------------------------------------------------- stage 1: align and add
 function automatic [41:0] fp_add_align(input [31:0] a, input [31:0] b);
     reg [31:0] ca, cb, aa, bb, wa, wb;
@@ -44,6 +97,7 @@ function automatic [41:0] fp_add_align(input [31:0] a, input [31:0] b);
     reg [7:0]  ea, eb, E, d;
     reg        za, zb, same, big, sgn;
     reg [32:0] s;
+    reg [33:0] ks_same, ks_ab, ks_ba;
     begin
         ca = (a[30:23] == 8'd0) ? 32'd0 : a;          // subnormal (and -0) reads as +0
         cb = (b[30:23] == 8'd0) ? 32'd0 : b;
@@ -69,14 +123,17 @@ function automatic [41:0] fp_add_align(input [31:0] a, input [31:0] b);
             d    = E - eb;
             bb   = fp_add_shrink(wb, d);
             same = (ca[31] == cb[31]);
-            big  = (aa >= bb);
+            ks_same = fp_add_ks33({1'b0, aa}, {1'b0, bb}, 1'b0);
+            ks_ab   = fp_add_ks33({1'b0, aa}, {1'b1, ~bb}, 1'b1);   // aa - bb; carry out is aa >= bb
+            ks_ba   = fp_add_ks33({1'b0, bb}, {1'b1, ~aa}, 1'b1);   // bb - aa
+            big  = ks_ab[33];
             sgn  = same ? ca[31] : (big ? ca[31] : cb[31]);
             if (same)
-                s = {1'b0, aa} + {1'b0, bb};
+                s = ks_same[32:0];
             else if (big)
-                s = {1'b0, aa} - {1'b0, bb};
+                s = ks_ab[32:0];
             else
-                s = {1'b0, bb} - {1'b0, aa};
+                s = ks_ba[32:0];
         end
         fp_add_align = {sgn, E, s};
     end
@@ -115,7 +172,7 @@ function automatic [31:0] fp_add_norm(input [41:0] val);
             grd   = m[7];
             sty   = |m[6:0];
             up    = grd & (sty | mant[0]);
-            mr    = {1'b0, mant} + up;
+            mr    = fp_add_inc25(mant, up);
             mf    = mr[24] ? {1'b0, mr[23:1]} : mr[23:0];
             // every operand signed: mixing in an unsigned one makes Verilog zero-extend k, so a -1
             // shift would read as 127 and put the exponent 128 too low
