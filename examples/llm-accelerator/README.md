@@ -316,6 +316,11 @@ instead of `uart_top`; simulation bypasses the PLL because `SYNTHESIS` is not de
 | Pins | 9 assigned from `constraints/icepi-zero.lpf` |
 | Bitstream | `build/icepi_top.bit`, 192,514 bytes, sha256 `f377e34271020900242e6bf63b0ef23fbf8b9edf3b259d74d4562eb5cfc2209e` |
 
+The LPF's `FREQUENCY PORT "clk" 50 MHZ` constrains the oscillator input, and nextpnr derives the
+25 MHz constraint on `clk25` from the PLL configuration (50 MHz in, 25 MHz out). `clock_mhz` is unset
+in this project and does not move that constraint: running nextpnr with `--freq 12` still reports
+`clk25` at 25 MHz.
+
 This bitstream has not been run on a board: `openFPGALoader` is not installed in this orb, so
 programming was not tried. The pinout is for Icepi Zero v1.3/v1.4; v1.0/v1.1 move the oscillator to
 M2 and change other pins.
