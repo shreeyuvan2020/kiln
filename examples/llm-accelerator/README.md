@@ -4,14 +4,16 @@ The arithmetic of a llama layer, built as an ASIC on sky130A through kiln's Libr
 is a model small enough to keep on chip: `gguf_inspect(chip="sky130A", die_mm2=...)` sizes it, and
 `make_test_vectors` plus `compare_vectors` give the per-stage reference the design has to match.
 
-**Status: the Q8_0 matrix-vector engine is verified and built.** `src/qmv.v` computes one projection
-row per weight stream, `src/llm_accel.v` is the chip around it, and the design is signed off below.
-The chip now includes the layer's residual add: each row's rounded result has one element of a 32-word
-residual vector added to it. `src/rmsnorm.v`, `src/rope.v`, `src/fp_exp.v`, `src/softmax.v`,
-`src/attn_score.v`, `src/attn_pv.v`, `src/attention_head.v` and `src/silu_mul.v` compute the layer's
-norm, rotary embedding, exponential, softmax, a whole attention head and its SwiGLU activation as
-verified units, and `fp_mul` and `fp_div` are verified but not yet on the die; the chip top does not
-instantiate any of them yet.
+**Status: a whole llama layer position is verified and built.** `src/llm_layer.v` sequences the layer
+end to end for mini32's position 1 (32 wide, two heads of 16, two keys): RMSNorm, seven Q8_0
+projections with streamed weights, RoPE, two attention heads, SwiGLU and both residual adds.
+`check_llm_layer.py` matches the reference `L0.out` row bit-exactly over 7857 cycles, and the layer top
+is signed off on sky130A at 10 MHz below. The smaller pin-level design (`src/llm_accel.v` around
+`src/qmv.v`, one Q8_0 matrix-vector row with the residual add) is signed off at 20 MHz. Every
+arithmetic unit the layer uses is on that die: `fp_div` is instantiated by softmax, silu_mul and
+quantize; `fp_mul_core` and `fp_add_core` are instantiated throughout; `qmv.v` uses `fp_add`'s
+`fp_add_align`/`fp_add_norm` functions. The pipelined `fp_mul` and `fp_add` tops are verified units
+used only by their checkers.
 
 | Unit | State |
 |---|---|
@@ -30,7 +32,8 @@ instantiate any of them yet.
 | `src/fp_exp.v` | bit-exact on 1217 values against `kiln.hwmath.exp`, which is a fixed float32 sequence this unit repeats operation for operation (softmax arguments, the whole unclamped range, random bit patterns, both clamp boundaries) |
 | `src/rope.v` | bit-exact on 299 rows against `kiln.hwmath.rope` (the model's own tables, random angles, magnitudes from 1e-30 to 1e30); `compare_vectors` reports `L0.q_rope` rel_err 0 on mini32 |
 | `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
-| build | sky130A at 20 MHz: see [Signoff](#signoff) |
+| `src/llm_layer.v` | one llama layer position end to end (mini32: 32 wide, two heads of 16, two keys): `check_llm_layer.py` matches `L0.out` position 1 bit-exactly over 7857 cycles; signed off at 10 MHz |
+| build | sky130A: `llm_layer.v` at 10 MHz and `llm_accel.v` at 20 MHz — see [Signoff](#signoff); ECP5 bitstreams for the UART host interface are in [Running it on an FPGA](#running-it-on-an-fpga) |
 
 The suite is thirteen unit checkers plus one integration check: the units each run in a temporary
 directory and need only `iverilog`, while `check_llm_layer.py` runs a whole layer against a project's
@@ -70,12 +73,26 @@ The residual vector is 32 float32 words with its own write port; `r_sel` names t
 row being streamed, latched when `start` arrives. Adding +0 is exact, so a plain matvec is a residual
 buffer of zeros, which is what `tb/tb_stage.v` and the FPGA wrapper write.
 
-Not on chip, and not computed by this design: the embedding table, the token loop, and any weight
-storage. Every arithmetic unit through a whole attention head is verified and `matvec_block.v` runs a
-whole projection with the on-chip quantiser, but the chip top (`llm_accel.v`) still instantiates only
-`qmv`, and nothing yet sequences a whole layer. Q4_0 is not implemented (Q8_0 only). The accumulator is
-64 bits, so a result whose magnitude exceeds 2^15 (32768) wraps: every real activation is far inside
-that, and `check_qmv.py` asserts its vectors stay inside.
+### The layer top
+
+`llm_layer.v` computes one position of mini32's layer 0 end to end. The host writes the input row `x`
+(32 float32), position 0's roped `k` and `v` rows (32 each), both norm weight vectors, the RoPE table
+for the position and the attention scale, then pulses `start`; the layer streams the seven weight
+tensors over the same `row_req`/`row_idx`/`w_valid` port, `phase` naming the tensor (Q, K, V, O, G, U,
+D), and writes the 32 output words on `y_valid`/`y_addr`/`y_data`. It runs RMSNorm, all seven Q8_0
+projections (`matvec_block` with the on-chip quantiser and residual add), RoPE on q and k, two heads of
+16 over two keys through `attention_head` (score, softmax, probability-times-value), SwiGLU, and the
+two residual adds. On mini32 its output matches the reference `L0.out` row 1 at 0.000e+00 over 7857
+cycles (`check_llm_layer.py`). It is one position of a two-token layer: position 0's k and v are inputs,
+not computed; the weights are streamed, not stored; the token loop and embedding table are outside the
+design; and the model is 32-wide (mini32), not stories260K.
+
+Not on chip, and not computed by this design: the embedding table, the token loop, position 0, and any
+weight storage. The pin-level chip top (`llm_accel.v`) instantiates only `qmv` and the residual add;
+`llm_layer.v` is the top that sequences a whole layer position and is what the 10 MHz signoff covers.
+Q4_0 is not implemented (Q8_0 only). The accumulator is 64 bits, so a result whose magnitude exceeds
+2^15 (32768) wraps: every real activation is far inside that, and `check_qmv.py` asserts its vectors
+stay inside.
 
 Weights are streamed rather than stored because the sky130A OpenRAM macros disable Magic DRC and Netgen
 LVS in the flow (`results.signoff.not_run`). A weight store would buy tokens/s and cost the signoff.
@@ -244,9 +261,8 @@ The same four files are a kiln project with `toolchain` `ecp5` (or `vivado`), to
 
 which answers `"verdict": "pass"` with `PASS y = bf6766e2 == bf6766e2 after 72 cycles`.
 
-No bitstream is generated in this orb: nextpnr is not installed and there is no Vivado, so `build` for
-the FPGA project was not run. On a board the wrapper is a one-shot demo; a real host interface (UART or
-SPI feeding the weight stream) is the next step.
+The ROM wrapper is a one-shot demo and is checked in simulation only. The host-driven UART wrapper
+below is the one with an ECP5 bitstream; it also has an Icepi Zero pinout.
 
 ## Streaming weights over a UART
 
@@ -267,8 +283,42 @@ back:
 
     kiln call simulate '{"project":"llm-accel-uart","timeout_seconds":600}'
 
-which answers `"verdict": "pass"` with `PASS y = bf6766e2 over UART`. With the transmitter in, the
-design is about 5k LUT4 and 2.2k flip-flops on ECP5, the same as the ROM wrapper.
+which answers `"verdict": "pass"` with `PASS y = bf6766e2 over UART`. The same engine at 50 MHz is
+not timing-closed: the first Icepi Zero build (before the PLL, with `clk25 = clk`) gave 35.90 MHz
+(slack -7.858 ns against 50 MHz) at 6,412 LUT4 and 2,348 flip-flops. The Icepi Zero top below runs the
+same engine at 25 MHz.
+
+### Icepi Zero (ECP5-25F) bitstream
+
+`fpga/icepi_top.v` is the board top for the Icepi Zero v1.3/v1.4 (LFE5U-25F-6BG256C): the 50 MHz
+oscillator on M1 feeds `pll25` (an `EHXPLLL` generated by `ecppll`, 50 -> 25 MHz), `button[0]` on C4
+is the active-low reset (through the PLL lock), the FTDI FT231X is `usb_rx` K16 and `usb_tx` K15, and
+the LEDs show `done` and the low four result bits. `CLKS_PER_BIT` is 217, which is 115200 baud at
+25 MHz. `fpga/icepi-zero.lpf` takes the pins from the board's `gateware/v1.4/icepi-zero-v1_4.lpf`.
+
+    kiln call project_init '{"project":"llm-accel-icepi","toolchain":"ecp5","part":"25k-CABGA256-6","top":"icepi_top","template":"empty"}'
+    cp examples/llm-accelerator/src/{fp_add,llm_accel,qmv,uart_rx,uart_tx}.v \
+       examples/llm-accelerator/fpga/{uart_top,icepi_top,pll25}.v work/llm-accel-icepi/src/
+    cp examples/llm-accelerator/fpga/tb_uart.v work/llm-accel-icepi/tb/
+    cp examples/llm-accelerator/fpga/icepi-zero.lpf work/llm-accel-icepi/constraints/
+    kiln call set_config '{"project":"llm-accel-icepi","updates":{"defines":{"ICEPI":1},"sim_top":"tb_uart"}}'
+    kiln call simulate '{"project":"llm-accel-icepi","timeout_seconds":300}'
+    kiln call build '{"project":"llm-accel-icepi","until":"bitstream","timeout_seconds":1200,"wait_seconds":1200}'
+
+`ICEPI` makes `tb_uart.v` instantiate `icepi_top` (with `btn_n = ~rst` and a check of the LED mapping)
+instead of `uart_top`; simulation bypasses the PLL because `SYNTHESIS` is not defined. It reports
+`PASS y = bf6766e2 over UART`. The build reports:
+
+| | |
+|---|---|
+| Clock | 25 MHz `clk25` from the 50 MHz PLL input; fmax 35.69 MHz, slack **+11.982 ns**, met |
+| Resources | 6,404 `TRELLIS_COMB` (26.37%), 2,348 `TRELLIS_FF` (9.67%), 13 `MULT18X18D` (46.43%), 1 `EHXPLLL`, 9 `TRELLIS_IO` (4.57%) |
+| Pins | 9 assigned from `constraints/icepi-zero.lpf` |
+| Bitstream | `build/icepi_top.bit`, 192,514 bytes, sha256 `f377e34271020900242e6bf63b0ef23fbf8b9edf3b259d74d4562eb5cfc2209e` |
+
+This bitstream has not been run on a board: `openFPGALoader` is not installed in this orb, so
+programming was not tried. The pinout is for Icepi Zero v1.3/v1.4; v1.0/v1.1 move the oscillator to
+M2 and change other pins.
 
 Two testbench bugs are worth remembering, because both looked like protocol failures: a task that
 shared the caller's loop variable clobbers its counter and runs the frame loops wild, and a
@@ -407,8 +457,15 @@ Two details cost real time and are worth keeping:
 
 ## Next
 
-1. Wire `rmsnorm.v` and `rope.v` into the chip top and rebuild, so the signoff covers it.
-2. Attention's last step: the probability-times-value matvec, which needs the scores and probabilities
-   from `softmax.v` plus a streamed value row per key.
-3. Integrate the adder into the chip top and rebuild, so the signoff covers it.
-4. Weight storage in SRAM, if a build without DRC/LVS is acceptable, or a wider weight port.
+1. Fit the chipIgnite shuttle slot: wrap `llm_layer` in a `user_project_wrapper` with the Caravel
+   38-GPIO pinout and a host bus bridge, and size the die to the slot (`FP_SIZING` absolute, `DIE_AREA`
+   `[0, 0, 2920, 3520]`); the current die is 2357 x 2368 um and the top is `llm_layer`, so
+   `shuttle_check` fails `die_size` and `top_module` while passing pdk, flow, gds, signoff and timing.
+2. Q4_0 weights (Q8_0 only today), and a wider weight port or on-chip weight storage if tokens/s
+   matters more than keeping Magic DRC / Netgen LVS in the flow.
+3. The rest of the model: the token loop, the embedding table, position 0's k/v computed rather than
+   supplied, and layers beyond layer 0. mini32 is 32-wide, one layer, two heads of 16; stories260K is
+   64-wide, five layers, 8 query and 4 key-value heads, `n_ff` 172, F32 weights.
+4. Optional: the normalise shifter is the largest single logic bucket in `fp_add` (19.5 ns routed);
+   timing is met at 10 MHz (+4.114 ns) so it only matters for a faster clock. The 51,423 max-slew,
+   776 max-cap and 748 max-fanout violations are reported but not signoff.
