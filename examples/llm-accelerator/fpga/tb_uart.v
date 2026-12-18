@@ -10,8 +10,19 @@ module tb_uart;
     wire [31:0] y;
     wire done;
 
+`ifdef ICEPI
+    wire txd_i;
+    wire led0, led1, led2, led3, led4;
+    icepi_top #(.CLKS_PER_BIT(CPB)) dut (
+        .clk(clk), .btn_n(~rst), .usb_rx(rxd), .usb_tx(txd_i),
+        .led0(led0), .led1(led1), .led2(led2), .led3(led3), .led4(led4));
+    assign txd = txd_i;
+    assign y = dut.y;
+    assign done = dut.done;
+`else
     uart_top #(.CLKS_PER_BIT(CPB)) dut (
         .clk(clk), .rst(rst), .rxd(rxd), .txd(txd), .y(y), .done(done));
+`endif
 
     // decode txd with a real receiver, fed from a negedge copy so the two never race on one clock
     reg txd_n = 1;
@@ -110,6 +121,12 @@ module tb_uart;
             $display("FAIL y = %08x, want bf6766e2", got);
             $finish;
         end
+`ifdef ICEPI
+        if ({led4, led3, led2, led1, led0} !== {got[3:0], 1'b1}) begin
+            $display("FAIL leds = %b%b%b%b%b, want %b (done=1, y[3:0]=%x)", led4, led3, led2, led1, led0, {got[3:0], 1'b1}, got[3:0]);
+            $finish;
+        end
+`endif
         $display("PASS y = %08x over UART", got);
         $finish;
     end
