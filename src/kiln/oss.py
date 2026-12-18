@@ -40,6 +40,9 @@ class Family:
 
 
 _ECP5 = re.compile(r"^((?:um5g-|um-)?(?:12|25|45|85)k)-(CSFBGA285|CABGA256|CABGA381|CABGA554|CABGA756)(?:-([678]))?$")
+# yosys's primitive libraries, read with -lib before hierarchy so a design can instantiate a PLL, DDR or
+# SERDES cell instead of declaring the blackbox itself.
+_LIB_VERILOG = {"ecp5": "+/ecp5/cells_bb.v", "ice40": "+/ice40/cells_sim.v", "gowin": "+/gowin/cells_sim.v"}
 _ICE40 = re.compile(r"^(lp384|lp1k|lp8k|hx1k|hx8k|up5k|u4k)-([a-z]{1,3}[0-9]{1,3})$")
 _GOWIN = re.compile(r"^(GW[0-9A-Za-z]+-[0-9A-Za-z]+):(GW[0-9A-Za-z\-]+(?:/[A-Za-z0-9]+)?)$")
 
@@ -161,6 +164,12 @@ def yosys_script(p: Project, ss: SourceSet, until: str) -> str:
     _no_vhdl(ss, f.name)
     _need_plain_paths(ss.ordered + list(ss.include_dirs))
     lines = _read_cmds(p, ss)
+    # The family's primitive library has to be in the design before `hierarchy -check`: a design that
+    # instantiates EHXPLLL (or a DDR/SERDES primitive) is otherwise an error, and copying the blackbox
+    # declaration into user RTL is a workaround, not a design. `-lib` marks them blackboxes, so nothing
+    # is elaborated and synth_<family> still maps them to the real cells.
+    if f.name in _LIB_VERILOG:
+        lines.insert(0, f"read_verilog -lib {_LIB_VERILOG[f.name]}")
     lines += [f"chparam -set {k} {v} {c['top']}" for k, v in c["generics"].items()]
     lines.append(f"hierarchy -check -top {c['top']}")
     if until == "rtl":  # elaborate only; -assert: undriven or undeclared wires are errors, as in Vivado

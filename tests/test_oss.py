@@ -124,6 +124,11 @@ def test_config_rules_for_the_ecp5_toolchain(env):
     assert "out_of_context" in tools.build("e", until="synth")["error"]
     assert tools.run_tcl("e", "puts hi")["ok"] is False
     assert tools.list_parts(toolchain="ecp5")["devices"][:2] == ["12k", "25k"]
+    # the family's primitive library is read before hierarchy, so a design can instantiate EHXPLLL
+    # without declaring the blackbox itself
+    script = oss.yosys_script(config.Project.load("e"), config.Project.load("e").design_files(), "synth")
+    assert script.splitlines()[0].startswith("read_verilog -lib +/ecp5/cells_bb.v")
+    assert script.index("read_verilog -lib") < script.index("hierarchy -check")
     assert tools.list_parts(toolchain="ice40")["devices"][-1] == "u4k" and "examples" in tools.list_parts(toolchain="gowin")
 
 
