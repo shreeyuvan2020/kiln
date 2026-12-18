@@ -280,10 +280,10 @@ stop bit starts one bit early.
 `llm_layer.v` — the whole layer, seven projections, two attention heads, norm, RoPE, softmax and
 SwiGLU — built with `build(until="bitstream")` at `clock_mhz` 10 on sky130A, `FP_CORE_UTIL` 30, no
 macros, and these `asic` settings: `GRT_ANTENNA_REPAIR_JUMPER_ONLY` true, `DRT_ANTENNA_REPAIR_ITERS` 6
-(without them the flow dies in antenna repair — see the ASIC section), and `EXTRA_EXCLUDED_CELLS` listing
-the eight `sky130_fd_sc_hd__clkdlybuf*` cells (`clkdlybuf4s15_{1,2}`, `clkdlybuf4s18_{1,2}`,
-`clkdlybuf4s25_{1,2}`, `clkdlybuf4s50_{1,2}`; kiln's `asic` validation takes the eight names, not a
-wildcard).
+(without them the flow dies in antenna repair — see the ASIC section), and `EXTRA_EXCLUDED_CELLS` excluding
+`sky130_fd_sc_hd__clkdlybuf*` (the eight cells `clkdlybuf4s15_{1,2}`, `clkdlybuf4s18_{1,2}`,
+`clkdlybuf4s25_{1,2}`, `clkdlybuf4s50_{1,2}`; this build listed the eight names, and the glob
+`sky130_fd_sc_hd__clkdlybuf*` is accepted and equivalent since ea1d0c8).
 
 | | |
 |---|---|
@@ -329,11 +329,14 @@ the previous final netlist, 31 of them on the old 108.6 ns path adding 35.46 ns,
 nets at repair; 55,724 timing-repair buffers total). The new worst path (`att_sel[55]` to
 `u_head.u_score.l[7][26]`, the same attention-score path) is 94.10 ns of data delay with no clkdlybuf:
 45 buffers of `buf_1`/`clkbuf_4`/`clkbuf_2`/`buf_2` (30.65 ns) and 88 logic cells (63.44 ns). Hold
-repair still uses `dlygate4sd3_1` (27,410 hold buffers vs 27,285 before), so the hold cell is not
-removed; the tighter hold margin (+0.0133 ns vs +0.0547 ns) is the cost of shorter data paths. Of the
-+6.86 ns setup gain, the buffer-cell change is the larger share (35.46 ns of clkdlybuf delay replaced by
-ordinary buffers on the old path) and the adder the smaller (a ~10.6 ns carry-chain share of the old
-path, now six prefix levels).
+repair uses `dlygate4sd3_1`, not clkdlybuf, in both runs (27,410 hold buffers vs 27,285 before), so
+excluding clkdlybuf cost nothing for hold; the margin tightening (+0.0133 ns vs +0.0547 ns) is the
+faster data paths, not the exclusion. Of the +6.86 ns setup gain, the buffer-cell change is the larger
+share (35.46 ns of clkdlybuf delay on the old path against 30.65 ns of ordinary buffers on the new
+one) and the adder the smaller (a ~10.6 ns carry-chain share of the old path, now six prefix levels).
+The area story is not "more cells costs more area": cells rose from 271,251 to 276,528, but cell area
+fell from 2.317 to 2.245 mm^2, because `buf_1` and `clkbuf_4` are much smaller than the delay cells
+they replaced.
 
 GDS `runs/run/final/gds/llm_layer.gds`, 374,429,964 bytes, sha256
 `a6ea9d1c0acb0f4d210b62f20d3b1cc3e6405ac563c998b5a866c80676263a21`; read back from the file: top cell
