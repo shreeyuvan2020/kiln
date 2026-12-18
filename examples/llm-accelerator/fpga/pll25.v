@@ -49,9 +49,10 @@ EHXPLLL #(
 	);
 endmodule
 
-// Yosys's `hierarchy -check` needs the primitive declared (kiln reads the design before synth_ecp5
-// loads its own cell library). The declaration matches yosys's ecp5/cells_bb.v; synth_ecp5 keeps the
-// cell and nextpnr places the PLL.
+// The primitive is declared here so this file also elaborates under a bare `yosys` (hierarchy -check
+// before synth_ecp5 loads its cell library). kiln reads the family's cells_bb.v with `-lib` first, so
+// under kiln the declaration is redundant but harmless: synth_ecp5 keeps the cell and nextpnr places
+// the PLL either way.
 (* blackbox *)
 module EHXPLLL (
 	input CLKI, CLKFB,
