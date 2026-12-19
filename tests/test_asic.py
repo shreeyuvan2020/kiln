@@ -379,6 +379,29 @@ def test_build_from_step_reruns_one_step_of_a_finished_run(env):
     assert not (run / "81-misc-reportmanufacturability").exists()      # the stale tail is gone
 
 
+@needs_librelane
+def test_signoff_checks_the_finished_layout(env):
+    """Re-checking a layout must not re-run the flow: it starts at the first check, from the last state."""
+    tools.project_init("v", toolchain="asic", part="sky130A", top="top")
+    p = config.Project.load("v")
+    (p.root / "src" / "top.v").write_text("module top(input clk, output q); reg r; always @(posedge clk) r <= ~r; assign q = r; endmodule\n")
+    with pytest.raises(config.ToolError, match="no finished layout"):          # nothing built yet
+        asic.signoff_steps(p, p.design_files(), [])
+
+    run = p.build / "librelane" / "runs" / "run"
+    (run / "55-openroad-stapostpnr").mkdir(parents=True)
+    (run / "55-openroad-stapostpnr" / "state_out.json").write_text('{"gds": "final/gds/top.gds"}')
+    (run / "76-misc-reportmanufacturability").mkdir()
+    (run / "76-misc-reportmanufacturability" / "state_out.json").write_text('{"final": true}')
+    (run / "final" / "gds").mkdir(parents=True)
+    (run / "final" / "gds" / "top.gds").write_text("gds")
+
+    argv = " ".join(asic.signoff_steps(p, p.design_files(), [])[0].argv)
+    assert "--from KLayout.XOR" in argv                                        # the first check after streamout
+    assert f"--with-initial-state {run / '76-misc-reportmanufacturability' / 'state_out.json'}" in argv
+    assert "--overwrite" not in argv                                          # the run it checks must survive
+
+
 def test_model_fix_and_slew_relaxation():
     model = "module m;\n  // All inputs are registers\n  always @(posedge c) $display(mem[a]);\nreg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];\n  always @(negedge c) x = 1;\nendmodule\n"
     fixed = asic.fix_model_order(model)

@@ -589,6 +589,56 @@ def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
     return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk, resume=resume, from_step=from_step)]
 
 
+SIGNOFF_FROM = "KLayout.XOR"      # the first check after streamout: XOR, Magic / KLayout DRC, LVS, report
+
+
+def final_state(work: Path) -> Path | None:
+    """The state the flow finished with: state_out.json of the highest-numbered step that wrote one.
+
+    LibreLane does not write one in final/ — that directory holds the artifacts (gds, def, lef, lib) — so the
+    last completed step is where the state lives.
+    """
+    run = work / "runs" / RUN_TAG
+    if not run.is_dir():
+        return None
+    best: tuple[int, Path] | None = None
+    for d in run.iterdir():
+        if not d.is_dir() or not d.name[:1].isdigit():
+            continue
+        state = d / "state_out.json"
+        if not state.is_file():
+            continue
+        try:
+            n = int(d.name.split("-", 1)[0])
+        except ValueError:
+            continue
+        if best is None or n > best[0]:
+            best = (n, state)
+    return best[1] if best else None
+
+
+def signoff_steps(p: Project, ss: SourceSet, constraint_files: list[Path]) -> list[Step]:
+    """One LibreLane run over the checks only, from the finished run's own final state.
+
+    A run that dies in Magic DRC or Netgen LVS has a finished, hashed GDS and no signoff. Re-running the whole
+    flow for that costs hours; the checks take minutes, and the state they need is the last one the flow wrote,
+    which already names the streamed-out layout.
+    """
+    work = p.build / "librelane"
+    state = final_state(work)
+    if state is None or not any((run_dir(p) / "final" / "gds").glob("*.gds")):
+        raise ToolError("This project has no finished layout (no GDS in final/gds): "
+                        "build(until='bitstream') first, so there is something to check.")
+    pdk = _check_inputs(p, ss, "bitstream", constraint_files)
+    work.mkdir(parents=True, exist_ok=True)
+    config = work / "config.json"
+    config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
+    argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
+            "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"]),
+            "--from", SIGNOFF_FROM, "--with-initial-state", str(state)]
+    return [Step("librelane", in_env(argv), work)]
+
+
 # ---------------------------------------------------------------- sweeps
 MAX_SWEEP = 8
 SWEEP_STAGES = ("impl", "bitstream")

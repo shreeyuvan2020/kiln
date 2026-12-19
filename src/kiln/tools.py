@@ -681,6 +681,38 @@ def _oss_report(p: Project, kind: str, stage: str, max_chars: int) -> dict:
 
 
 @tool
+def signoff(project: str = "", timeout_seconds: float = 3600, wait_seconds: float = DEFAULT_WAIT) -> dict:
+    """Re-run the signoff checks on a finished build's layout, without re-synthesising, placing or routing.
+
+    The asic flow's checks — KLayout XOR, Magic DRC, KLayout DRC, Magic spice extraction, Netgen LVS and the
+    manufacturability report — start from the run's `final/state_out.json`, which already names the streamed-out
+    GDS and DEF. So a run that died in Magic DRC or Netgen LVS (layout finished, signoff not) is checked in
+    minutes instead of hours, and a changed check setting can be tried against the same layout.
+
+    Returns the same `results` and `manufacturability` shape as `build`, read from the regenerated
+    `final/metrics.json`. New step directories are written beside the old ones; nothing is deleted. Use
+    `build(until="bitstream")` when there is no finished run to check.
+    """
+    p = Project.load(project)
+    if p.cfg["toolchain"] != "asic":
+        raise ToolError("signoff needs toolchain asic: the other toolchains have no separate check steps.")
+    steps = asic.signoff_steps(p, p.design_files(), p.constraint_files()[0])
+
+    def finalize(job: Job) -> dict:
+        text, res = _base(p, job, require_marker=False)
+        res["stages_completed"] = asic.stages_completed(p)
+        res["results"] = asic.results(p)
+        res["manufacturability"] = asic._manufacturability(p)
+        res["artifacts"] = asic.artifacts(p)
+        bad = {k: v for k, v in (res["manufacturability"] or {}).items() if v != "Passed"}
+        if res["ok"] and bad:
+            res["hint"] = f"Signoff checks ran but did not pass: {bad}. See get_report or the step logs."
+        return res
+
+    return _launch(p, "signoff", steps, finalize, timeout_seconds, wait_seconds)
+
+
+@tool
 def results(project: str = "") -> dict:
     """The headline numbers of the last build, read from disk: area, timing (wns_ns / whs_ns over all
     corners, timing_met), power (with the corner it reports, every corner's total in
