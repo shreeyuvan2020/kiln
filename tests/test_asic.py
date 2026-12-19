@@ -767,6 +767,11 @@ def test_shuttle_check_against_a_slot(env):
     r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
                                                                                    "design__io": 38})
     assert c["io_pins"]["status"] == "pass"
+    # no final DEF: the port names are unknown, so a Caravel top's 637 bits must not be read as a failure
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", stages=["rtl", "synth"], has_gds=False,
+               metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0", "design__io": 637})
+    assert c["io_pins"]["status"] == "warn" and "637" in c["io_pins"]["detail"] and not r["ready"]
+    assert c["flow"]["status"] == "fail"
     with pytest.raises(tools.ToolError):
         shuttle.slot("nope")
     assert shuttle.core_config("wafer.space/0p5x0p5") == {"FP_SIZING": "absolute", "DIE_AREA": [0, 0, 1050, 1650]}
