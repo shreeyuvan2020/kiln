@@ -9,8 +9,11 @@ end to end for mini32's position 1 (32 wide, two heads of 16, two keys): RMSNorm
 projections with streamed weights, RoPE, two attention heads, SwiGLU and both residual adds.
 `check_llm_layer.py` matches the reference `L0.out` row bit-exactly over 7857 cycles, and the layer top
 is signed off on sky130A at 10 MHz below. The smaller pin-level design (`src/llm_accel.v` around
-`src/qmv.v`, one Q8_0 matrix-vector row with the residual add) is signed off at 20 MHz. Every
-arithmetic unit the layer uses is on that die: `fp_div` is instantiated by softmax, silu_mul and
+`src/qmv.v`, one Q8_0 matrix-vector row with the residual add) is signed off at 20 MHz. A
+`shuttle/user_project_wrapper.v` shell at the chipIgnite slot's 2920 x 3520 um die is signed off at
+10 MHz too; it passes every `shuttle_check` item except `io_pins` (308 ports vs the slot's 38 pads),
+because it has no Caravel pinout or bus bridge yet. Every arithmetic unit the layer uses is on that
+die: `fp_div` is instantiated by softmax, silu_mul and
 quantize; `fp_mul_core` and `fp_add_core` are instantiated throughout; `qmv.v` uses `fp_add`'s
 `fp_add_align`/`fp_add_norm` functions. The pipelined `fp_mul` and `fp_add` tops are verified units
 used only by their checkers.
@@ -33,7 +36,8 @@ used only by their checkers.
 | `src/rope.v` | bit-exact on 299 rows against `kiln.hwmath.rope` (the model's own tables, random angles, magnitudes from 1e-30 to 1e30); `compare_vectors` reports `L0.q_rope` rel_err 0 on mini32 |
 | `src/rmsnorm.v` | passes 402 rows against `kiln.hwmath.rmsnorm` (worst relative error 2.8e-7, from the Newton reciprocal square root); `compare_vectors` reports `L0.attn_norm` rel_err 9.2e-8 on mini32 |
 | `src/llm_layer.v` | one llama layer position end to end (mini32: 32 wide, two heads of 16, two keys): `check_llm_layer.py` matches `L0.out` position 1 bit-exactly over 7857 cycles; signed off at 10 MHz |
-| build | sky130A: `llm_layer.v` at 10 MHz and `llm_accel.v` at 20 MHz — see [Signoff](#signoff); ECP5 bitstreams for the UART host interface are in [Running it on an FPGA](#running-it-on-an-fpga) |
+| `shuttle/user_project_wrapper.v` | `llm_layer` in a `user_project_wrapper` top at the chipIgnite 2920 x 3520 um die: 10 MHz signoff below; `shuttle_check` fails only `io_pins` (308 ports vs 38 pads) |
+| build | sky130A: `llm_layer.v` and `shuttle/user_project_wrapper.v` at 10 MHz, `llm_accel.v` at 20 MHz — see [Signoff](#signoff); ECP5 bitstreams for the UART host interface are in [Running it on an FPGA](#running-it-on-an-fpga) |
 
 The suite is thirteen unit checkers plus one integration check: the units each run in a temporary
 directory and need only `iverilog`, while `check_llm_layer.py` runs a whole layer against a project's
@@ -400,10 +404,50 @@ before, place-and-route is deterministic but the GDS hash is not (BGNSTR timesta
 
 `shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds, signoff (DRC, LVS,
 antenna) and timing; it fails `die_size` (the check wants exactly the wrapper's 2920 x 3520 um box; this
-die is 2357 x 2368 um, inside the slot's area but not its shape) and `top_module` (the top is
-`llm_layer`, not `user_project_wrapper`). Fitting the slot is necessary but not sufficient: this top
-takes a streaming weight bus from a host, so it needs a Caravel shell and a bus bridge over SPI or
-similar, neither of which exists yet.
+die is 2357 x 2368 um, inside the slot's area but not its shape), `top_module` (the top is
+`llm_layer`, not `user_project_wrapper`) and `io_pins` (308 top-level ports vs the slot's 38 pads).
+Fitting the slot is necessary but not sufficient: this top takes a streaming weight bus from a host,
+so it needs a Caravel shell and a bus bridge over SPI or similar, neither of which exists yet.
+
+## Signoff: the chipIgnite slot wrapper (10 MHz)
+
+`shuttle/user_project_wrapper.v` wraps `llm_layer` in a top named `user_project_wrapper` so the design
+sits in the chipIgnite slot's 2920 x 3520 um die box. It is a pass-through wrapper: the layer's
+streaming interface comes out as 308 top-level ports, with no Caravel 38-GPIO pinout, wishbone/SPI
+bridge, pad ring or seal ring. The core stays at the 2357 x 2368 um box the layer closed in (`CORE_AREA`
+`[5.52, 10.88, 2351.52, 2355.52]` inside `DIE_AREA` `[0, 0, 2920, 3520]`), so placement and timing stay
+the same while the die meets the slot's shape.
+
+Built with `clock_mhz` 10 and the same `asic` settings as the layer top, plus `FP_SIZING` absolute,
+`DIE_AREA`, `CORE_AREA` and `PL_RESIZER_HOLD_SLACK_MARGIN` 0.25. The first run met setup at +2.175 ns
+but missed hold by 0.017 ns at max_ff (one path in `u_silu.u_exp`); re-running from
+`OpenROAD.ResizerTimingPostCTS` with the 0.25 ns hold margin (default 0.1) closed it. The wrapper
+simulates identically to `llm_layer`: 32 outputs at 0.000e+00 over 7857 cycles.
+
+| | |
+|---|---|
+| Clock | 10 MHz (100 ns period), `clock_mhz` 10 |
+| Die / core | 2920.0 x 3520.0 um (10.278 mm^2) / 5.501 mm^2 (the layer's 2357 x 2368 um core box) |
+| Cells | 280,981 standard cells (27,537 sequential), 2.292 mm^2 cell area, 41.7% of the core, 308 top-level ports |
+| Setup | met at all nine corners, worst **+1.477 ns at max_ss_100C_1v60** (TNS 0, 0 violations); +3.691 nom_ss, +5.995 min_ss, +50.731 max_tt, +51.999 nom_tt, +53.296 min_tt, +69.498 max_ff, +70.380 nom_ff, +71.231 min_ff |
+| Hold | met at all nine corners, worst **+0.185 ns at max_ff_n40C_1v95** (TNS 0, 0 violations); +0.198 nom_ff, +0.205 min_ff, +0.463 max_tt, +0.481 nom_tt, +0.491 min_tt, +1.198 max_ss, +1.229 nom_ss, +1.248 min_ss |
+| DRC | Magic 0, KLayout 0, router 0 |
+| LVS | 0 errors, 0 net or device differences, 0 unmatched pins; `manufacturability.lvs` Passed |
+| Antenna | 0 violating nets, 0 violating pins; `manufacturability.antenna` Passed |
+| XOR | 0 differences between the Magic and KLayout streamouts |
+| Power | 23.05 mW at nom_tt_025C_1v80 (typical: 17.40 mW internal, 5.64 mW switching, 3.56 uW leakage); 19.24 mW (min_ss) to 27.17 mW (max_ff) across the nine corners |
+| Slew / cap / fanout | 51,887 / 723 / 628 violations, reported and not part of signoff |
+
+GDS `runs/run/final/gds/user_project_wrapper.gds`, 377,246,000 bytes, sha256
+`b8fd988d3739a951b908aadf3a2a0461c8eb5458c65c6ae406a69f665fa65914`; read back from the file: top cell
+`user_project_wrapper`, 138 cells, 1 nm database unit, 2920.0 x 3520.0 um, 57,239,701 flattened shapes.
+
+`shuttle_check` against `chipignite/user_project_wrapper` passes pdk, flow, gds, signoff (DRC, LVS,
+antenna), timing, die_size and top_module; it **fails `io_pins`**: the top has 308 ports and the slot's
+pad ring has 38 signal pads (38 with a custom ring), so a design this wide needs a pinout and a bus
+bridge inside the slot's fixed pad list, not a wider ring. `pad_ring_and_seal_ring` is not checked by
+kiln. This wrapper therefore passes the mechanical checks for die shape, top name and timing but is not
+a submittable Caravel user project yet.
 
 ## Signoff: the pin-level design (20 MHz)
 
@@ -462,10 +506,9 @@ Two details cost real time and are worth keeping:
 
 ## Next
 
-1. Fit the chipIgnite shuttle slot: wrap `llm_layer` in a `user_project_wrapper` with the Caravel
-   38-GPIO pinout and a host bus bridge, and size the die to the slot (`FP_SIZING` absolute, `DIE_AREA`
-   `[0, 0, 2920, 3520]`); the current die is 2357 x 2368 um and the top is `llm_layer`, so
-   `shuttle_check` fails `die_size` and `top_module` while passing pdk, flow, gds, signoff and timing.
+1. Finish the chipIgnite wrapper: `shuttle/user_project_wrapper.v` passes every `shuttle_check` item
+   except `io_pins` (308 ports vs the slot's 38 pads) and has no pad ring; it needs the Caravel 38-GPIO
+   pinout and a serial or wishbone host bridge that drives the layer's write ports and weight stream.
 2. Q4_0 weights (Q8_0 only today), and a wider weight port or on-chip weight storage if tokens/s
    matters more than keeping Magic DRC / Netgen LVS in the flow.
 3. The rest of the model: the token loop, the embedding table, position 0's k/v computed rather than
