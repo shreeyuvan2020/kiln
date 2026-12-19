@@ -757,6 +757,13 @@ def test_shuttle_check_against_a_slot(env):
                                                                                    "design__io": 308})
     assert c["io_pins"]["status"] == "fail" and "308" in c["io_pins"]["detail"] and "38" in c["io_pins"]["detail"]
     assert not r["ready"]
+    # Caravel's own port list: ~637 bits, but only io_in/io_out/io_oeb reach the 38 pads, one pad three ways
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
+                                                                                   "design__io": 637}, pads=38)
+    assert c["io_pins"]["status"] == "pass" and "637" in c["io_pins"]["detail"] and "38" in c["io_pins"]["detail"]
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
+                                                                                   "design__io": 637}, pads=64)
+    assert c["io_pins"]["status"] == "fail"                                                  # still a limit, even with pads
     r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
                                                                                    "design__io": 38})
     assert c["io_pins"]["status"] == "pass"
@@ -764,6 +771,25 @@ def test_shuttle_check_against_a_slot(env):
         shuttle.slot("nope")
     assert shuttle.core_config("wafer.space/0p5x0p5") == {"FP_SIZING": "absolute", "DIE_AREA": [0, 0, 1050, 1650]}
     assert shuttle.SLOTS["wafer.space/1x1"].core_mm2 == 12.93 and shuttle.SLOTS["wafer.space/0p5x0p5"].core_mm2 == 1.73
+
+
+def test_pad_pins_reads_the_caravel_port_list(env, tmp_path):
+    from kiln import shuttle
+
+    def make(names, root):
+        d = root / "final" / "def"
+        d.mkdir(parents=True)
+        pins = "".join(f"    - {n} + NET {n} + DIRECTION INPUT + USE SIGNAL\n" for n in names)
+        (d / "user_project_wrapper.def").write_text(f"DEF\nPINS 2 ;\n{pins}END PINS\nEND DEF\n")
+        return root
+
+    caravel = make([f"io_in[{i}]" for i in range(38)] + [f"io_out[{i}]" for i in range(38)]
+                   + [f"io_oeb[{i}]" for i in range(38)] + [f"la_data_in[{i}]" for i in range(128)]
+                   + [f"wbs_dat_i[{i}]" for i in range(32)], tmp_path / "c")
+    assert shuttle.pad_pins(caravel) == 38                                     # one pad three ways, not 114
+    plain = make([f"x_data[{i}]" for i in range(32)] + ["clk", "rst"], tmp_path / "p")
+    assert shuttle.pad_pins(plain) is None                                     # every port is a pin of the design
+    assert shuttle.pad_pins(tmp_path / "missing") is None
 
 
 def test_shuttle_tool_inputs(env):

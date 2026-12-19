@@ -900,7 +900,8 @@ def shuttle_check(project: str = "", shuttle: str = "") -> dict:
     template and precheck do that). Size the die to a slot with the `asic` variables FP_SIZING and DIE_AREA.
     The top's port count is checked against the slot's pad ring too: a wrapper named user_project_wrapper with 308
     ports is not a Caravel project, because the slot has 38 GPIO pads and the design needs a pinout and a bus
-    bridge to fit them.
+    bridge to fit them. A top with Caravel's own port list is counted by its pads instead: io_in/io_out/io_oeb are
+    one pad three ways, and the wishbone, logic-analyzer and analog bits connect inside the Caravel harness.
     """
     if not shuttle:
         return {"ok": True, "shuttles": slots.describe()}
@@ -913,7 +914,8 @@ def shuttle_check(project: str = "", shuttle: str = "") -> dict:
     stages = asic.stages_completed(p)
     t = asic.parse_timing(m) if "impl" in stages else None
     has_gds = any((asic.run_dir(p) / "final").glob("*gds/*.gds"))
-    return slots.check(p, shuttle, m, stages, asic._manufacturability(p), t["timing_met"] if t else None, has_gds)
+    return slots.check(p, shuttle, m, stages, asic._manufacturability(p), t["timing_met"] if t else None, has_gds,
+                       pads=slots.pad_pins(asic.run_dir(p)))
 
 
 # -------------------------------------------------------------------- models
