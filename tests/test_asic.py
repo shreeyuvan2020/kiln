@@ -130,12 +130,16 @@ def test_config_and_overrides(env):
     assert tools.set_config("a", {"asic": {"CLOCK_PORT": "clock", "SYNTH_STRATEGY": "AREA_0"}})["ok"]
     assert asic.config_json(config.Project.load("a"), p.design_files(), [])["CLOCK_PORT"] == "clock"
     for bad in ({"DESIGN_NAME": "x"}, {"VERILOG_FILES": []}, {"fp_core_util": 3}, {"PDN": "dir::../x"}, {"X": "/etc/passwd"},
-                {"X": {"a": 1}}, {"X": float("nan")}, ["x"]):
+                {"X": float("nan")}, ["x"]):
         assert tools.set_config("a", {"asic": bad})["ok"] is False, bad
     # a glob is a word: EXTRA_EXCLUDED_CELLS takes `sky130_fd_sc_hd__clkdlybuf*`, and eight hand-written
     # names for one family is how a typo gets in
     assert tools.set_config("a", {"asic": {"EXTRA_EXCLUDED_CELLS": ["sky130_fd_sc_hd__clkdlybuf*",
                                                                     "sky130_fd_sc_hd__buf_1"]}})["ok"]
+    # dict-valued variables exist (KLAYOUT_DRC_DEFINES), so an object is allowed — but not one that smuggles a path
+    assert tools.set_config("a", {"asic": {"KLAYOUT_DRC_DEFINES": {"feol": "1", "beol": "1"}}})["ok"]
+    assert asic.config_json(config.Project.load("a"), p.design_files(), [])["KLAYOUT_DRC_DEFINES"] == {"feol": "1", "beol": "1"}
+    assert tools.set_config("a", {"asic": {"KLAYOUT_DRC_DEFINES": {"x": "dir::../y"}}})["ok"] is False
     assert asic.config_json(config.Project.load("a"), p.design_files(), [])["EXTRA_EXCLUDED_CELLS"][0] == \
         "sky130_fd_sc_hd__clkdlybuf*"
     assert tools.set_config("a", {"part": "sky130B"})["ok"] is False and tools.set_config("a", {"part": "xc7a35ticsg324-1L"})["ok"] is False

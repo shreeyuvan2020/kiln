@@ -96,15 +96,21 @@ def devices() -> dict[str, Any]:
 
 
 def validate_overrides(asic: Any) -> None:
-    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / words / lists of those.
+    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / words / lists / objects of those.
 
     A word may be a glob (`sky130_fd_sc_hd__clkdlybuf*`), which LibreLane's cell-exclusion variables take.
-    Strings cannot hold ':' or '/', so `dir::` and `expr::` references and absolute paths stay out."""
+    Objects cover the dict-valued variables such as KLAYOUT_DRC_DEFINES. Strings cannot hold ':' or '/', so
+    `dir::` and `expr::` references and absolute paths stay out, at any depth.
+    """
     def ok(v: Any) -> bool:
         if isinstance(v, bool) or v is None:
             return True
         if isinstance(v, (int, float)):
             return math.isfinite(v)
+        if isinstance(v, dict):
+            return all(isinstance(k, str) and _STR.match(k) is not None and ok(x) for k, x in v.items())
+        if isinstance(v, list):
+            return all(ok(x) for x in v)
         return isinstance(v, str) and _STR.match(v) is not None
 
     if not isinstance(asic, dict):
@@ -115,9 +121,9 @@ def validate_overrides(asic: Any) -> None:
         if k in RESERVED:
             raise ToolError(f"fpga.json: asic key {k} is set from the rest of fpga.json "
                             "(top, sources, include_dirs, defines, generics, constraints, clock_mhz).")
-        if not (ok(v) or isinstance(v, list) and all(ok(x) for x in v)):
+        if not ok(v):
             raise ToolError(f"fpga.json: asic value for {k} must be a number, true/false, null, a word "
-                            "(letters, digits, _ . - or a * glob) or a list of those.")
+                            "(letters, digits, _ . - or a * glob), a list, or an object of those.")
 
 
 def validate_macros(macros: Any) -> None:
@@ -410,9 +416,13 @@ def config_json(p: Project, ss: SourceSet, constraint_files: list[Path], work: P
     if c["macros"]:
         cfg.update(macro_config(p, work or p.build / "librelane"))
         # Magic cannot read the OpenRAM GDS (foreign layers: its GDS has 13 top cells, and its DRC reports millions of
-        # errors inside the SRAM), so the flow ends at KLayout's stream-out and render instead of Magic / KLayout DRC and LVS.
-        cfg.update(RUN_MAGIC_STREAMOUT=False, RUN_MAGIC_WRITE_LEF=False, RUN_MAGIC_DRC=False, RUN_KLAYOUT_DRC=False,
-                   RUN_KLAYOUT_XOR=False, RUN_LVS=False)
+        # errors inside the SRAM), so the flow ends at KLayout's stream-out and render instead of Magic / KLayout DRC and
+        # LVS. KLayout's own DRC is off for a different reason: the sky130A deck has an `sram_exclude` option, but
+        # LibreLane 3.0.17 does not forward it, so the run would report the SRAM's internals as violations. LVS compares
+        # against the SPICE that Magic extracts, which is the same layout Magic cannot read. Both can be forced back on
+        # with `asic`: {"RUN_KLAYOUT_DRC": true} / {"RUN_LVS": true} — the report will say what it finds.
+        cfg.update(RUN_MAGIC_STREAMOUT=False, RUN_MAGIC_WRITE_LEF=False, RUN_MAGIC_DRC=False,
+                   RUN_KLAYOUT_DRC=False, RUN_KLAYOUT_XOR=False, RUN_LVS=False)
     return {**cfg, **c["asic"]}
 
 
