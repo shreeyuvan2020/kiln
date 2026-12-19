@@ -131,6 +131,16 @@ def check(p: Project, name: str, metrics: dict[str, Any] | None, stages: list[st
         add("top_module", "fail", f"The top module must be named {s.top}; fpga.json's top is {p.cfg['top']}.")
     elif s.top:
         add("top_module", "pass", f"Top module is {s.top}.")
+    # A name is not a pinout: a wrapper called user_project_wrapper with 308 ports cannot sit in a 38-pad ring.
+    pins = (metrics or {}).get("design__io")
+    if isinstance(pins, (int, float)) and not isinstance(pins, bool):
+        n = int(pins)
+        if n > s.max_io:
+            add("io_pins", "fail", f"The top has {n} ports; the slot's pad ring has {s.io} signal pads ({s.max_io} with a "
+                                    f"custom ring). A design this wide needs a pinout and a bus bridge — a serial or "
+                                    f"wishbone interface inside the slot's fixed pad list — not a wider ring.")
+        else:
+            add("io_pins", "pass", f"The top's {n} ports fit the slot's {s.io} signal pads.")
     add("pad_ring_and_seal_ring", "not_checked", s.notes)
     return {"ok": True, "shuttle": name, "ready": not any(r["status"] == "fail" for r in rows), "checks": rows,
             "slot": describe()[name]}

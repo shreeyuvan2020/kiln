@@ -332,6 +332,23 @@ def test_resume_point_names_the_step_that_did_not_finish(env):
     assert asic.resume_point(env / "nowhere") is None             # no log, nothing to resume from
 
 
+def test_stale_steps_are_what_a_from_step_rerun_replaces(env):
+    """A re-run numbers its steps after the old ones, so the old tail is stale and must go."""
+    work = env / "build" / "librelane"
+    run = work / "runs" / "run"
+    run.mkdir(parents=True)
+    (run / "flow.log").write_text(
+        "Running 'OpenROAD.STAMidPNR-3' at 'runs/run/47-openroad-stamidpnr-3'…\n"
+        "Running 'OpenROAD.DetailedRouting' at 'runs/run/48-openroad-detailedrouting'…\n"
+        "Running 'OpenROAD.STAPostPNR' at 'runs/run/55-openroad-stapostpnr'…\n")
+    for d in ("47-openroad-stamidpnr-3", "48-openroad-detailedrouting", "55-openroad-stapostpnr", "final"):
+        (run / d).mkdir()
+
+    stale = [d.name for d in asic.stale_steps(work, "OpenROAD.DetailedRouting")]
+    assert stale == ["55-openroad-stapostpnr", "final"]          # DRT's own dir is kept: it holds state_in.json
+    assert asic.stale_steps(work, "OpenROAD.NeverRan") == []
+
+
 @needs_librelane
 def test_build_from_step_reruns_one_step_of_a_finished_run(env):
     """Re-running DRT with a changed setting must cost one step, and must load DRT's own state."""
@@ -703,6 +720,14 @@ def test_shuttle_check_against_a_slot(env):
     assert c["pdk"]["status"] == "fail" and c["top_module"]["status"] == "fail" and c["die_size"]["status"] == "pass"
     r, c = run("chipignite/user_project_wrapper", "0.0 0.0 1000.0 1000.0")
     assert c["die_size"]["status"] == "fail"                                                 # a fixed die must match exactly
+    # a wrapper named right with 308 ports cannot sit in a 38-pad ring: the name check alone would pass it
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
+                                                                                   "design__io": 308})
+    assert c["io_pins"]["status"] == "fail" and "308" in c["io_pins"]["detail"] and "38" in c["io_pins"]["detail"]
+    assert not r["ready"]
+    r, c = run("chipignite/user_project_wrapper", "0.0 0.0 2920.0 3520.0", metrics={"design__die__bbox": "0.0 0.0 2920.0 3520.0",
+                                                                                   "design__io": 38})
+    assert c["io_pins"]["status"] == "pass"
     with pytest.raises(tools.ToolError):
         shuttle.slot("nope")
     assert shuttle.core_config("wafer.space/0p5x0p5") == {"FP_SIZING": "absolute", "DIE_AREA": [0, 0, 1050, 1650]}

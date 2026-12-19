@@ -503,6 +503,46 @@ def step_state_before(work: Path, step_id: str) -> Path | None:
     return None
 
 
+def stale_steps(work: Path, step_id: str) -> list[Path]:
+    """Step directories a re-run from `step_id` makes stale: those after its first directory, plus final/.
+
+    LibreLane numbers a re-run from max(existing ordinal)+1, so `--from` on a finished run writes 77-… beside
+    37-…76 and leaves the old `final/` in place. That doubles the disk, makes the report lookups ambiguous
+    (the lowest ordinal is the old run), and lets a partial re-run report the previous run's signoff. The
+    directories are removed once the state to resume from has been copied out.
+    """
+    run = work / "runs" / RUN_TAG
+    if not run.is_dir():
+        return []
+    ordinals = []
+    for m in re.finditer(r"^Running '([^']+)' at '([^']+)'", (run / "flow.log").read_text(errors="replace"), re.M) \
+            if (run / "flow.log").is_file() else []:
+        step, rel = m.group(1), m.group(2)
+        parts = Path(rel).parts
+        if step == step_id and len(parts) <= 3:
+            try:
+                ordinals.append(int(parts[-1].split("-", 1)[0]))
+            except ValueError:
+                pass
+    if not ordinals:
+        return []
+    first = min(ordinals)
+    out = []
+    for d in run.iterdir():
+        if not d.is_dir() or not d.name[:1].isdigit():
+            continue
+        try:
+            n = int(d.name.split("-", 1)[0])
+        except ValueError:
+            continue
+        if n > first:
+            out.append(d)
+    final = run / "final"
+    if final.is_dir():
+        out.append(final)
+    return sorted(out)
+
+
 def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path], work: Path, pdk: str, name: str = "librelane",
               ignore_failure: bool = False, resume: bool = False, from_step: str = "") -> Step:
     """Write `work`/config.json and the LibreLane command that runs it in `work` (its run is work/runs/run).
@@ -517,14 +557,21 @@ def _run_step(p: Project, ss: SourceSet, until: str, constraint_files: list[Path
     if not resume and not from_step:
         shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
+    frm = from_step or (resume_point(work) if resume else "")
+    state = step_state_before(work, frm) if frm else None
+    if from_step and state:
+        # keep the state after its directory goes, so the re-run has one unambiguous starting point
+        kept = work / "from-state.json"
+        shutil.copyfile(state, kept)
+        state = kept
+        for d in stale_steps(work, from_step):
+            shutil.rmtree(d, ignore_errors=True)
     config = work / "config.json"
     config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
     argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
             "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"])]
-    frm = from_step or (resume_point(work) if resume else "")
     if frm:
         argv += ["--from", frm]
-        state = step_state_before(work, frm)
         if state:
             argv += ["--with-initial-state", str(state)]
     elif not resume and not from_step:
@@ -806,7 +853,9 @@ def parse_power_rpt(text: str) -> dict[str, float] | None:
 
 
 def _post_pnr_dir(p: Project, rd: Path | None = None) -> Path | None:
-    return next(iter(sorted((rd or run_dir(p)).glob("*-openroad-stapostpnr"))), None)
+    # the highest ordinal is the newest run: a `from_step` re-run writes its steps after the old ones
+    dirs = sorted((rd or run_dir(p)).glob("*-openroad-stapostpnr"))
+    return dirs[-1] if dirs else None
 
 
 def read_power(p: Project, rd: Path | None = None) -> dict[str, Any] | None:

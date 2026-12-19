@@ -577,7 +577,9 @@ def build(project: str = "", until: str = "bitstream", timeout_seconds: float = 
     With `resume` an interrupted ASIC run continues from the step that did not finish instead of restarting
     from RTL: build/librelane/runs/run is kept, and `--from` names that step. `from_step` names it yourself,
     which is how one step of a finished run is re-run with a changed setting — detailed routing with a higher
-    DRT_ANTENNA_REPAIR_ITERS, say — without paying for the whole flow again. A sky130A flow to bitstream
+    DRT_ANTENNA_REPAIR_ITERS, say — without paying for the whole flow again. That deletes the steps after it and
+    `final/`, because LibreLane numbers a re-run after the old steps: keeping them would double the disk and let
+    the old run's reports answer for the new one. A sky130A flow to bitstream
     can take hours (synthesis alone is minutes at 100k+ cells), so raise timeout_seconds for it, and resume
     after a kill rather than paying for the same steps twice. When a run times out, `results` describes the
     steps that did finish and is marked `partial: true` with the stages still missing, because a partial run
@@ -864,6 +866,9 @@ def shuttle_check(project: str = "", shuttle: str = "") -> dict:
     gf180mcuD) or 'chipignite/user_project_wrapper' (Caravel on sky130A). Empty lists the slots. `ready` is true when no
     check fails; the pad ring and seal ring are not checked (the result says what to do about them: the shuttle's
     template and precheck do that). Size the die to a slot with the `asic` variables FP_SIZING and DIE_AREA.
+    The top's port count is checked against the slot's pad ring too: a wrapper named user_project_wrapper with 308
+    ports is not a Caravel project, because the slot has 38 GPIO pads and the design needs a pinout and a bus
+    bridge to fit them.
     """
     if not shuttle:
         return {"ok": True, "shuttles": slots.describe()}
