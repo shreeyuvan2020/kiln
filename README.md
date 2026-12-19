@@ -142,7 +142,8 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   `chipignite/user_project_wrapper` (Caravel, sky130A): PDK, die size, top module name, full flow, DRC / LVS / antenna,
   timing. It never passes the pad ring and seal ring. It counts the top's ports against the slot's pads, and for a top
   with Caravel's own port list it counts only `io_in` / `io_out` / `io_oeb`, which are one pad three ways, because the
-  wishbone, logic-analyzer and analog bits connect inside the Caravel harness. Size a die with `asic`
+  wishbone, logic-analyzer and analog bits connect inside the Caravel harness. A run that stopped before writing its
+  final DEF warns instead of failing, since the port names are not known then. Size a die with `asic`
   `{"FP_SIZING": "absolute", "DIE_AREA": [0, 0, w, h]}`.
 - **`simulate(gate_level="functional" | "timing")`.** Runs the routed netlist with the PDK's cell models and your
   testbench, at zero delay or with the SDF of `sdf_corner` (default `nom_tt`). Icarus applies the delays but not setup /

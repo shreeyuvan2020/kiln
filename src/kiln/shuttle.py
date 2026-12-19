@@ -166,17 +166,25 @@ def check(p: Project, name: str, metrics: dict[str, Any] | None, stages: list[st
     pins = (metrics or {}).get("design__io")
     if isinstance(pins, (int, float)) and not isinstance(pins, bool):
         n = int(pins)
-        pad = pads if pads is not None else n
-        if pad > s.max_io:
-            add("io_pins", "fail", f"The top has {n} ports; the slot's pad ring has {s.io} signal pads ({s.max_io} with a "
-                                    f"custom ring). A design this wide needs a pinout and a bus bridge — a serial or "
-                                    f"wishbone interface inside the slot's fixed pad list — not a wider ring.")
-        elif pads is not None:
-            add("io_pins", "pass", f"The top has {n} ports, {pad} of them the io_in/io_out/io_oeb pads (one pad three "
-                                    f"ways), so they fit the slot's {s.io} signal pads; the wishbone, logic-analyzer and "
-                                    f"analog bits connect inside the Caravel harness.")
+        if pads is None and "bitstream" not in stages:
+            # No final DEF, so the top's port names could not be read: design__io counts every bit, and a Caravel
+            # top's ~637 bits against 38 pads would read as a failure that says nothing. The flow check fails the
+            # run already, so this is a warning rather than a second, misleading verdict.
+            add("io_pins", "warn", f"The flow stopped before writing a final DEF, so the top's port names could not be "
+                                    f"read; design__io is {n} and the slot has {s.io} signal pads. Finish the flow to "
+                                    f"check the pinout.")
         else:
-            add("io_pins", "pass", f"The top's {n} ports fit the slot's {s.io} signal pads.")
+            pad = pads if pads is not None else n
+            if pad > s.max_io:
+                add("io_pins", "fail", f"The top has {n} ports; the slot's pad ring has {s.io} signal pads ({s.max_io} with a "
+                                        f"custom ring). A design this wide needs a pinout and a bus bridge — a serial or "
+                                        f"wishbone interface inside the slot's fixed pad list — not a wider ring.")
+            elif pads is not None:
+                add("io_pins", "pass", f"The top has {n} ports, {pad} of them the io_in/io_out/io_oeb pads (one pad three "
+                                        f"ways), so they fit the slot's {s.io} signal pads; the wishbone, logic-analyzer and "
+                                        f"analog bits connect inside the Caravel harness.")
+            else:
+                add("io_pins", "pass", f"The top's {n} ports fit the slot's {s.io} signal pads.")
     add("pad_ring_and_seal_ring", "not_checked", s.notes)
     return {"ok": True, "shuttle": name, "ready": not any(r["status"] == "fail" for r in rows), "checks": rows,
             "slot": describe()[name]}
