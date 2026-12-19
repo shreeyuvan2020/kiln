@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .config import Project, ToolError
@@ -79,8 +80,36 @@ def _bbox(metrics: dict[str, Any]) -> tuple[float, float] | None:
     return round(x1 - x0, 2), round(y1 - y0, 2)
 
 
+def pad_pins(run: Any) -> int | None:
+    """Pads a finished Caravel wrapper drives, or None when the top is not Caravel-shaped.
+
+    A standard `user_project_wrapper` has ~637 top-level bits, but only `io_in`, `io_out` and `io_oeb` reach the 38
+    pads, and those three are one pad three ways, so the count is one bus width. Wishbone, logic-analyzer and analog
+    signals connect inside the Caravel harness and are not pins of the slot. The widths come from the run's final
+    DEF, whose PINS section lists every bus bit as `name[i]`.
+    """
+    defs = sorted((Path(run) / "final" / "def").glob("*.def"))
+    if not defs:
+        return None
+    width: dict[str, int] = {}
+    inside = False
+    with defs[0].open(errors="ignore") as fh:
+        for line in fh:
+            s = line.strip()
+            if s.startswith("PINS "):
+                inside = True
+            elif s.startswith("END PINS"):
+                break
+            elif inside and s.startswith("- "):
+                base = s[2:].split()[0].split("[")[0]
+                width[base] = width.get(base, 0) + 1
+    if not {"io_in", "io_out", "io_oeb", "la_data_in"} <= set(width):
+        return None
+    return max(width["io_in"], width["io_out"], width["io_oeb"])
+
+
 def check(p: Project, name: str, metrics: dict[str, Any] | None, stages: list[str], manufacturability: dict[str, str] | None,
-          timing_met: bool | None, has_gds: bool) -> dict[str, Any]:
+          timing_met: bool | None, has_gds: bool, pads: int | None = None) -> dict[str, Any]:
     """Checks of the last build against a slot: [{check, status: pass|fail|warn|not_checked, detail}], and `ready` (no fail)."""
     s = slot(name)
     rows: list[dict[str, str]] = []
@@ -131,14 +160,21 @@ def check(p: Project, name: str, metrics: dict[str, Any] | None, stages: list[st
         add("top_module", "fail", f"The top module must be named {s.top}; fpga.json's top is {p.cfg['top']}.")
     elif s.top:
         add("top_module", "pass", f"Top module is {s.top}.")
-    # A name is not a pinout: a wrapper called user_project_wrapper with 308 ports cannot sit in a 38-pad ring.
+    # A name is not a pinout: a wrapper called user_project_wrapper with 308 ports cannot sit in a 38-pad ring. A
+    # Caravel-shaped top is the exception the other way: its ~637 bits are mostly harness-facing, and only the io_*
+    # buses reach pads, so those are what `pad_pins` counts.
     pins = (metrics or {}).get("design__io")
     if isinstance(pins, (int, float)) and not isinstance(pins, bool):
         n = int(pins)
-        if n > s.max_io:
+        pad = pads if pads is not None else n
+        if pad > s.max_io:
             add("io_pins", "fail", f"The top has {n} ports; the slot's pad ring has {s.io} signal pads ({s.max_io} with a "
                                     f"custom ring). A design this wide needs a pinout and a bus bridge — a serial or "
                                     f"wishbone interface inside the slot's fixed pad list — not a wider ring.")
+        elif pads is not None:
+            add("io_pins", "pass", f"The top has {n} ports, {pad} of them the io_in/io_out/io_oeb pads (one pad three "
+                                    f"ways), so they fit the slot's {s.io} signal pads; the wishbone, logic-analyzer and "
+                                    f"analog bits connect inside the Caravel harness.")
         else:
             add("io_pins", "pass", f"The top's {n} ports fit the slot's {s.io} signal pads.")
     add("pad_ring_and_seal_ring", "not_checked", s.notes)
