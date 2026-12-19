@@ -26,10 +26,26 @@ jobs:
       - name: Accelerator RTL checkers
         run: |
           for c in examples/llm-accelerator/check_*.py; do
-            case "$c" in *check_llm_layer.py) echo "skipping $c (needs a project)"; continue;; esac
+            case "$c" in *check_llm_layer.py) echo "skipping $c (runs below, with a project)"; continue;; esac
             echo "== $c"
             python "$c"
           done
+      # The integration check needs a project with mini32's vectors, which the README builds by hand. Built
+      # here from the generator script, so the one test that covers the whole layer — the one that caught the
+      # attention-stream bug — runs on every push instead of only when someone remembers it.
+      - name: Accelerator layer integration check
+        env:
+          KILN_WORKSPACE: ${{ github.workspace }}/work
+        run: |
+          mkdir -p work
+          python examples/llm-accelerator/make_mini32.py work/mini32.gguf
+          kiln call project_init '{"project":"llm-accel","toolchain":"asic","part":"sky130A","top":"llm_layer","template":"empty"}'
+          cp examples/llm-accelerator/src/*.v work/llm-accel/src/
+          cp examples/llm-accelerator/tb/tb_llm_layer.v work/llm-accel/tb/
+          kiln call make_test_vectors '{"project":"llm-accel","model":"mini32.gguf","tokens":[1,150],"n_generate":0,"layers":[0],"activations":"q8_0"}'
+          python examples/llm-accelerator/gen_norm.py work/mini32.gguf work/llm-accel/vectors 0
+          python examples/llm-accelerator/gen_rope.py work/mini32.gguf work/llm-accel/vectors 2
+          python examples/llm-accelerator/check_llm_layer.py work/llm-accel
 
   # The asic toolchain's real flow: LibreLane from the FOSSi Foundation's Nix binary cache (without the cache, Nix
   # builds yosys, OpenROAD and KLayout from source), pinned to the revision the tests were written against.

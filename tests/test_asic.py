@@ -130,12 +130,16 @@ def test_config_and_overrides(env):
     assert tools.set_config("a", {"asic": {"CLOCK_PORT": "clock", "SYNTH_STRATEGY": "AREA_0"}})["ok"]
     assert asic.config_json(config.Project.load("a"), p.design_files(), [])["CLOCK_PORT"] == "clock"
     for bad in ({"DESIGN_NAME": "x"}, {"VERILOG_FILES": []}, {"fp_core_util": 3}, {"PDN": "dir::../x"}, {"X": "/etc/passwd"},
-                {"X": {"a": 1}}, {"X": float("nan")}, ["x"]):
+                {"X": float("nan")}, ["x"]):
         assert tools.set_config("a", {"asic": bad})["ok"] is False, bad
     # a glob is a word: EXTRA_EXCLUDED_CELLS takes `sky130_fd_sc_hd__clkdlybuf*`, and eight hand-written
     # names for one family is how a typo gets in
     assert tools.set_config("a", {"asic": {"EXTRA_EXCLUDED_CELLS": ["sky130_fd_sc_hd__clkdlybuf*",
                                                                     "sky130_fd_sc_hd__buf_1"]}})["ok"]
+    # dict-valued variables exist (KLAYOUT_DRC_DEFINES), so an object is allowed — but not one that smuggles a path
+    assert tools.set_config("a", {"asic": {"KLAYOUT_DRC_DEFINES": {"feol": "1", "beol": "1"}}})["ok"]
+    assert asic.config_json(config.Project.load("a"), p.design_files(), [])["KLAYOUT_DRC_DEFINES"] == {"feol": "1", "beol": "1"}
+    assert tools.set_config("a", {"asic": {"KLAYOUT_DRC_DEFINES": {"x": "dir::../y"}}})["ok"] is False
     assert asic.config_json(config.Project.load("a"), p.design_files(), [])["EXTRA_EXCLUDED_CELLS"][0] == \
         "sky130_fd_sc_hd__clkdlybuf*"
     assert tools.set_config("a", {"part": "sky130B"})["ok"] is False and tools.set_config("a", {"part": "xc7a35ticsg324-1L"})["ok"] is False
@@ -370,8 +374,36 @@ def test_build_from_step_reruns_one_step_of_a_finished_run(env):
     argv = " ".join(steps[0].argv)
     assert "--from OpenROAD.DetailedRouting" in argv
     assert "--overwrite" not in argv
-    # the state before DRT, not the newest one: on a finished run the newest is the final state
-    assert f"--with-initial-state {run / '48-openroad-detailedrouting' / 'state_in.json'}" in argv
+    # the state before DRT, not the newest one: on a finished run the newest is the final state. It is copied
+    # out first, because the re-run deletes the steps after DRT — including the directory it came from.
+    kept = p.build / "librelane" / "from-state.json"
+    assert f"--with-initial-state {kept}" in argv
+    assert kept.read_text() == '{"before": "detailed routing"}'
+    assert (run / "48-openroad-detailedrouting").is_dir() and (run / "47-openroad-stamidpnr-3").is_dir()
+    assert not (run / "81-misc-reportmanufacturability").exists()      # the stale tail is gone
+
+
+@needs_librelane
+def test_signoff_checks_the_finished_layout(env):
+    """Re-checking a layout must not re-run the flow: it starts at the first check, from the last state."""
+    tools.project_init("v", toolchain="asic", part="sky130A", top="top")
+    p = config.Project.load("v")
+    (p.root / "src" / "top.v").write_text("module top(input clk, output q); reg r; always @(posedge clk) r <= ~r; assign q = r; endmodule\n")
+    with pytest.raises(config.ToolError, match="no finished layout"):          # nothing built yet
+        asic.signoff_steps(p, p.design_files(), [])
+
+    run = p.build / "librelane" / "runs" / "run"
+    (run / "55-openroad-stapostpnr").mkdir(parents=True)
+    (run / "55-openroad-stapostpnr" / "state_out.json").write_text('{"gds": "final/gds/top.gds"}')
+    (run / "76-misc-reportmanufacturability").mkdir()
+    (run / "76-misc-reportmanufacturability" / "state_out.json").write_text('{"final": true}')
+    (run / "final" / "gds").mkdir(parents=True)
+    (run / "final" / "gds" / "top.gds").write_text("gds")
+
+    argv = " ".join(asic.signoff_steps(p, p.design_files(), [])[0].argv)
+    assert "--from KLayout.XOR" in argv                                        # the first check after streamout
+    assert f"--with-initial-state {run / '76-misc-reportmanufacturability' / 'state_out.json'}" in argv
+    assert "--overwrite" not in argv                                          # the run it checks must survive
 
 
 def test_model_fix_and_slew_relaxation():

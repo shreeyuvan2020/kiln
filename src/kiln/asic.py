@@ -96,15 +96,21 @@ def devices() -> dict[str, Any]:
 
 
 def validate_overrides(asic: Any) -> None:
-    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / words / lists of those.
+    """The `asic` object: LibreLane variables, as JSON numbers / bools / null / words / lists / objects of those.
 
     A word may be a glob (`sky130_fd_sc_hd__clkdlybuf*`), which LibreLane's cell-exclusion variables take.
-    Strings cannot hold ':' or '/', so `dir::` and `expr::` references and absolute paths stay out."""
+    Objects cover the dict-valued variables such as KLAYOUT_DRC_DEFINES. Strings cannot hold ':' or '/', so
+    `dir::` and `expr::` references and absolute paths stay out, at any depth.
+    """
     def ok(v: Any) -> bool:
         if isinstance(v, bool) or v is None:
             return True
         if isinstance(v, (int, float)):
             return math.isfinite(v)
+        if isinstance(v, dict):
+            return all(isinstance(k, str) and _STR.match(k) is not None and ok(x) for k, x in v.items())
+        if isinstance(v, list):
+            return all(ok(x) for x in v)
         return isinstance(v, str) and _STR.match(v) is not None
 
     if not isinstance(asic, dict):
@@ -115,9 +121,9 @@ def validate_overrides(asic: Any) -> None:
         if k in RESERVED:
             raise ToolError(f"fpga.json: asic key {k} is set from the rest of fpga.json "
                             "(top, sources, include_dirs, defines, generics, constraints, clock_mhz).")
-        if not (ok(v) or isinstance(v, list) and all(ok(x) for x in v)):
+        if not ok(v):
             raise ToolError(f"fpga.json: asic value for {k} must be a number, true/false, null, a word "
-                            "(letters, digits, _ . - or a * glob) or a list of those.")
+                            "(letters, digits, _ . - or a * glob), a list, or an object of those.")
 
 
 def validate_macros(macros: Any) -> None:
@@ -410,9 +416,13 @@ def config_json(p: Project, ss: SourceSet, constraint_files: list[Path], work: P
     if c["macros"]:
         cfg.update(macro_config(p, work or p.build / "librelane"))
         # Magic cannot read the OpenRAM GDS (foreign layers: its GDS has 13 top cells, and its DRC reports millions of
-        # errors inside the SRAM), so the flow ends at KLayout's stream-out and render instead of Magic / KLayout DRC and LVS.
-        cfg.update(RUN_MAGIC_STREAMOUT=False, RUN_MAGIC_WRITE_LEF=False, RUN_MAGIC_DRC=False, RUN_KLAYOUT_DRC=False,
-                   RUN_KLAYOUT_XOR=False, RUN_LVS=False)
+        # errors inside the SRAM), so the flow ends at KLayout's stream-out and render instead of Magic / KLayout DRC and
+        # LVS. KLayout's own DRC is off for a different reason: the sky130A deck has an `sram_exclude` option, but
+        # LibreLane 3.0.17 does not forward it, so the run would report the SRAM's internals as violations. LVS compares
+        # against the SPICE that Magic extracts, which is the same layout Magic cannot read. Both can be forced back on
+        # with `asic`: {"RUN_KLAYOUT_DRC": true} / {"RUN_LVS": true} — the report will say what it finds.
+        cfg.update(RUN_MAGIC_STREAMOUT=False, RUN_MAGIC_WRITE_LEF=False, RUN_MAGIC_DRC=False,
+                   RUN_KLAYOUT_DRC=False, RUN_KLAYOUT_XOR=False, RUN_LVS=False)
     return {**cfg, **c["asic"]}
 
 
@@ -587,6 +597,56 @@ def build_steps(p: Project, ss: SourceSet, until: str, constraint_files: list[Pa
     """One LibreLane run, as far as `until` says. Writes build/librelane/config.json; cwd is build/librelane."""
     pdk = _check_inputs(p, ss, until, constraint_files)
     return [_run_step(p, ss, until, constraint_files, p.build / "librelane", pdk, resume=resume, from_step=from_step)]
+
+
+SIGNOFF_FROM = "KLayout.XOR"      # the first check after streamout: XOR, Magic / KLayout DRC, LVS, report
+
+
+def final_state(work: Path) -> Path | None:
+    """The state the flow finished with: state_out.json of the highest-numbered step that wrote one.
+
+    LibreLane does not write one in final/ — that directory holds the artifacts (gds, def, lef, lib) — so the
+    last completed step is where the state lives.
+    """
+    run = work / "runs" / RUN_TAG
+    if not run.is_dir():
+        return None
+    best: tuple[int, Path] | None = None
+    for d in run.iterdir():
+        if not d.is_dir() or not d.name[:1].isdigit():
+            continue
+        state = d / "state_out.json"
+        if not state.is_file():
+            continue
+        try:
+            n = int(d.name.split("-", 1)[0])
+        except ValueError:
+            continue
+        if best is None or n > best[0]:
+            best = (n, state)
+    return best[1] if best else None
+
+
+def signoff_steps(p: Project, ss: SourceSet, constraint_files: list[Path]) -> list[Step]:
+    """One LibreLane run over the checks only, from the finished run's own final state.
+
+    A run that dies in Magic DRC or Netgen LVS has a finished, hashed GDS and no signoff. Re-running the whole
+    flow for that costs hours; the checks take minutes, and the state they need is the last one the flow wrote,
+    which already names the streamed-out layout.
+    """
+    work = p.build / "librelane"
+    state = final_state(work)
+    if state is None or not any((run_dir(p) / "final" / "gds").glob("*.gds")):
+        raise ToolError("This project has no finished layout (no GDS in final/gds): "
+                        "build(until='bitstream') first, so there is something to check.")
+    pdk = _check_inputs(p, ss, "bitstream", constraint_files)
+    work.mkdir(parents=True, exist_ok=True)
+    config = work / "config.json"
+    config.write_text(json.dumps(config_json(p, ss, constraint_files, work), indent=2) + "\n")
+    argv = ["librelane", str(config), "--pdk", pdk, "--run-tag", RUN_TAG, "--hide-progress-bar",
+            "--log-level", "VERBOSE", "--jobs", str(p.cfg["jobs"]),
+            "--from", SIGNOFF_FROM, "--with-initial-state", str(state)]
+    return [Step("librelane", in_env(argv), work)]
 
 
 # ---------------------------------------------------------------- sweeps

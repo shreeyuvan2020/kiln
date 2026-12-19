@@ -82,7 +82,9 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 
 - **Config.** `clock_mhz` sets the clock (the port must be named `clk`, or set `CLOCK_PORT`). Any other LibreLane variable
   goes in the `asic` object of `fpga.json`, e.g. `{"FP_CORE_UTIL": 30}`; variables that `top`, `sources`, `defines`,
-  `generics` or `clock_mhz` set are refused. A `constraints/*.sdc` replaces the generated constraints.
+  `generics` or `clock_mhz` set are refused. A value LibreLane takes as an object, such as `KLAYOUT_DRC_DEFINES`, is
+  passed through as one; strings that point at files (`dir::`, `expr::`, paths) are still refused. A `constraints/*.sdc`
+  replaces the generated constraints.
 - **The post-CTS resizer.** It iterates until it gives up, so a design that misses timing badly can spend half an hour
   growing a path it cannot fix. `build(until="cts")` shows whether the clock is right before that happens, and
   `{"RUN_POST_CTS_RESIZER_TIMING": false}` in the `asic` object skips the step entirely (it was 3 minutes on a 36k-cell
@@ -130,6 +132,10 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   `"stage": "cts"`; power and the signoff verdicts appear only after `impl` and `bitstream`.
 - **`get_report`.** `utilization`, `timing_summary`, `timing_paths`, `power`, `drc`, `lvs`, `antenna`, and `violations`: what
   is wrong in DRC / LVS / antenna, with counts, locations and hints such as which variable to change.
+- **`signoff`.** Runs only the checks — `KLayout.XOR`, `Magic.DRC`, `KLayout.DRC`, `Magic.SpiceExtraction`,
+  `Netgen.LVS`, `Misc.ReportManufacturability` — starting from the last state the flow wrote, so a finished layout is
+  re-checked for the cost of the checks rather than another place and route (8 minutes on a 27k-cell design). Use
+  `build(from_step=...)` when a step before the checks has to run again.
 - **`sweep(variable, values)`.** One flow per value of `clock_mhz` or any LibreLane variable (up to 8, in
   `build/sweep/<i>/`), with timing, area, power and the best point: the highest clock that met timing, or the smallest die.
 - **`shuttle_check(shuttle)`.** Checks the last build against `wafer.space/1x1`, `0p5x1`, `1x0p5`, `0p5x0p5` (gf180mcuD) or
@@ -152,7 +158,7 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 |---|---|
 | Setup | `environment_info`, `list_parts`, `project_init`, `get_config`, `set_config` |
 | Files | `write_file`, `read_file`, `list_files`, `clean` |
-| Verify | `check_syntax`, `simulate`, `build`, `sweep` (asic), `shuttle_check` (asic) |
+| Verify | `check_syntax`, `simulate`, `build`, `signoff` (asic), `sweep` (asic), `shuttle_check` (asic) |
 | Analyse | `results`, `get_report`, `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
 | Models (`[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
