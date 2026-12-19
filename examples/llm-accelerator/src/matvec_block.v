@@ -22,6 +22,7 @@ module matvec_block (
     input  wire        w_scale,
     input  wire        w_last,
     input  wire [63:0] w_data,
+    output wire        w_ready,
     output reg         y_valid,
     output reg  [4:0]  y_addr,
     output reg  [31:0] y_data,
@@ -48,7 +49,7 @@ module matvec_block (
     wire [31:0] qmv_y;
     qmv u_qmv (
         .clk(clk), .rst(rst), .start(qmv_start),
-        .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data), .w_ready(),
+        .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data), .w_ready(w_ready),
         .aq(aq_r), .ad(ad_r),
         .r_sel(resid_en ? r : 5'd0), .r_data(resid_en ? res[r] : 32'd0),
         .y_valid(qmv_yv), .y(qmv_y)

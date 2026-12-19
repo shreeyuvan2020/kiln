@@ -34,6 +34,7 @@ module llm_layer (
     input  wire        w_scale,
     input  wire        w_last,
     input  wire [63:0] w_data,
+    output wire        w_ready,
     output reg         y_valid,
     output reg  [4:0]  y_addr,
     output reg  [31:0] y_data,
@@ -78,7 +79,7 @@ module llm_layer (
         .a_we(mv_aw), .a_addr(mv_aa), .a_data(mv_ad),
         .resid_we(mv_rw), .resid_addr(mv_ra), .resid_data(mv_rd), .resid_en(mv_re),
         .row_req(row_req), .row_idx(row_idx),
-        .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data),
+        .w_valid(w_valid), .w_scale(w_scale), .w_last(w_last), .w_data(w_data), .w_ready(w_ready),
         .y_valid(mv_yv), .y_addr(mv_ya), .y_data(mv_yd), .done(mv_done)
     );
 

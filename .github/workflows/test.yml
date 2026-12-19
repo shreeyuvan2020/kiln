@@ -21,12 +21,13 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: pytest -q -rs
       # The accelerator's RTL checkers are iverilog-only and use temp dirs, so they run on the
-      # interpreter matrix like pytest does. check_llm_layer.py is left out on purpose: it is the one
-      # integration check that needs a project with mini32 vectors, which the README builds by hand.
+      # interpreter matrix like pytest does. check_llm_layer.py and check_shuttle.py are left out on
+      # purpose: they are the integration checks that need a project with mini32 vectors, which the
+      # README builds by hand.
       - name: Accelerator RTL checkers
         run: |
           for c in examples/llm-accelerator/check_*.py; do
-            case "$c" in *check_llm_layer.py) echo "skipping $c (runs below, with a project)"; continue;; esac
+            case "$c" in *check_llm_layer.py|*check_shuttle.py) echo "skipping $c (runs below, with a project)"; continue;; esac
             echo "== $c"
             python "$c"
           done
@@ -41,11 +42,14 @@ jobs:
           python examples/llm-accelerator/make_mini32.py work/mini32.gguf
           kiln call project_init '{"project":"llm-accel","toolchain":"asic","part":"sky130A","top":"llm_layer","template":"empty"}'
           cp examples/llm-accelerator/src/*.v work/llm-accel/src/
+          cp examples/llm-accelerator/shuttle/*.v work/llm-accel/src/
           cp examples/llm-accelerator/tb/tb_llm_layer.v work/llm-accel/tb/
+          cp examples/llm-accelerator/tb/tb_shuttle.v work/llm-accel/tb/
           kiln call make_test_vectors '{"project":"llm-accel","model":"mini32.gguf","tokens":[1,150],"n_generate":0,"layers":[0],"activations":"q8_0"}'
           python examples/llm-accelerator/gen_norm.py work/mini32.gguf work/llm-accel/vectors 0
           python examples/llm-accelerator/gen_rope.py work/mini32.gguf work/llm-accel/vectors 2
           python examples/llm-accelerator/check_llm_layer.py work/llm-accel
+          python examples/llm-accelerator/check_shuttle.py work/llm-accel
 
   # The asic toolchain's real flow: LibreLane from the FOSSi Foundation's Nix binary cache (without the cache, Nix
   # builds yosys, OpenROAD and KLayout from source), pinned to the revision the tests were written against.
