@@ -370,8 +370,13 @@ def test_build_from_step_reruns_one_step_of_a_finished_run(env):
     argv = " ".join(steps[0].argv)
     assert "--from OpenROAD.DetailedRouting" in argv
     assert "--overwrite" not in argv
-    # the state before DRT, not the newest one: on a finished run the newest is the final state
-    assert f"--with-initial-state {run / '48-openroad-detailedrouting' / 'state_in.json'}" in argv
+    # the state before DRT, not the newest one: on a finished run the newest is the final state. It is copied
+    # out first, because the re-run deletes the steps after DRT — including the directory it came from.
+    kept = p.build / "librelane" / "from-state.json"
+    assert f"--with-initial-state {kept}" in argv
+    assert kept.read_text() == '{"before": "detailed routing"}'
+    assert (run / "48-openroad-detailedrouting").is_dir() and (run / "47-openroad-stamidpnr-3").is_dir()
+    assert not (run / "81-misc-reportmanufacturability").exists()      # the stale tail is gone
 
 
 def test_model_fix_and_slew_relaxation():
