@@ -217,3 +217,79 @@ def test_gguf_inspect_sizes_a_model_for_a_chip(model_ws):
     assert slot["sram_bytes"] < tools.gguf_inspect(model_ws, chip="sky130A", die_mm2=12.93)["chip"]["sram_bytes"]
     for bad in ({"chip": "sky130A"}, {"chip": "intel18", "die_mm2": 5}, {"chip": "sky130A", "die_mm2": 5, "sram_fraction": 1.0}):
         assert tools.gguf_inspect(model_ws, **bad)["ok"] is False
+
+
+def test_make_model_vectors_writes_the_flat_layout(env, model_ws):
+    from kiln import quant
+
+    tools.project_init("hw")
+    r = tools.make_model_vectors("hw", model_ws, tokens=TOKENS[:2])
+    assert r["ok"], r
+    flat = env / "hw" / "vectors" / "flat"
+    m = GGUFModel(env / model_ws)
+    hp = m.hparams
+    nb = hp.n_embd // 32
+    # [layer][row][block]: Q is n_layer x n_embd rows, each with n_embd/32 blocks
+    qs = (flat / "Q.qs.hex").read_text().split()
+    qd = (flat / "Q.d.hex").read_text().split()
+    assert len(qs) == hp.n_layer * hp.n_embd * nb and len(qd) == len(qs)
+    assert len((flat / "D.qs.hex").read_text().split()) == hp.n_layer * hp.n_ff * nb   # ffn is n_ff wide
+    assert all(len(w) == 64 for w in qs[:4]) and all(len(w) == 4 for w in (flat / "Q.d.hex").read_text().split()[:4])
+    # byte 0 least significant: decode layer 0, row 0, block 0 back to the int8 the quantizer produced
+    want_q, want_d = quant.quantize_q8_0(m.weight("blk.0.attn_q.weight"))
+    got = np.frombuffer(bytes.fromhex(qs[0]), dtype=np.uint8).view(np.int8)[::-1]   # _words reverses each row
+    assert (got == want_q[0, 0]).all()
+    assert int((flat / "Q.d.hex").read_text().split()[0], 16) == int(want_d[0, 0])
+    # emb and out are one matrix each: n_vocab rows
+    assert len((flat / "emb.qs.hex").read_text().split()) == hp.n_vocab * nb
+    assert len((flat / "norm_attn.hex").read_text().split()) == hp.n_layer * hp.n_embd
+    assert len((flat / "norm_out.hex").read_text().split()) == hp.n_embd
+    assert len((flat / "rope_cos.hex").read_text().split()) == 2 * (hp.n_rot // 2)
+    ascale = np.array([int((flat / "ascale.hex").read_text().strip(), 16)], dtype=np.uint32).view(np.float32)[0]
+    assert ascale == np.float32(1 / np.sqrt(hp.head_dim))
+    assert [int(w, 16) for w in (flat / "tokens.hex").read_text().split()] == TOKENS[:2]
+    assert tools.make_model_vectors("hw", model_ws, tokens=[10 ** 6])["ok"] is False
+
+
+def test_compare_vectors_splits_a_combined_model_dump(env, model_ws):
+    tools.project_init("hw")
+    tools.make_test_vectors("hw", model_ws, tokens=TOKENS[:3], n_generate=0)
+    vec = env / "hw" / "vectors"
+    kinds = {"embd": 0, "q_proj": 1, "k_proj": 2, "v_proj": 3, "q_rope": 4, "k_rope": 5, "attn": 6,
+             "resid_attn": 7, "out": 8}
+    mf = json.loads((vec / "manifest.json").read_text())
+    lines = []
+    for st in mf["stages"]:
+        name = st["name"]
+        if name in ("out_norm", "logits"):
+            kind, layer = (9 if name == "out_norm" else 10), 0
+        elif name.startswith("L"):
+            layer, base = int(name[1:].split(".")[0]), name.split(".", 1)[1]
+            if base not in kinds:
+                continue
+            kind = kinds[base]
+        else:
+            kind, layer = 0, 0
+        a = np.load(vec / f"{name}.npy").astype("<f4").reshape(-1).view("<u4")
+        per_pos = a.size // st["shape"][0]
+        for i, u in enumerate(a):
+            lines.append(f"{kind} {layer} {i // per_pos} {i % per_pos} {int(u):08x}")
+    dump = env / "hw" / "build" / "sim" / "model_dump.txt"
+    dump.parent.mkdir(parents=True)
+    dump.write_text("\n".join(reversed(lines)) + "\n")          # any order: the splitter sorts by pos, addr
+
+    r = tools.compare_vectors("hw", split_dump="build/sim/model_dump.txt")
+    assert r["ok"], r
+    assert r["split"]["L0.q_proj"] == 3 * 64 and r["split"]["embd"] == 3 * 64
+    assert r["stages_missing"] >= 1          # attn_out has no dump kind, so it stays missing
+
+    # one wrong value in layer 1's attention lands on L1.attn, not on an earlier stage
+    bad = [ln for ln in lines if not ln.startswith("6 1 ")]
+    bad.append("6 1 1 0 3f800000")
+    dump.write_text("\n".join(bad) + "\n")
+    r = tools.compare_vectors("hw", split_dump="build/sim/model_dump.txt")
+    assert r["ok"] is False and r["first_failure"]["stage"] == "L1.attn"
+
+    dump.write_text("0 0 0 0 zzzz\n")
+    assert "hex digits" in tools.compare_vectors("hw", split_dump="build/sim/model_dump.txt")["error"]
+    assert "No combined dump" in tools.compare_vectors("hw", split_dump="nope.txt")["error"]

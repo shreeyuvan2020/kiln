@@ -28,6 +28,12 @@ LAYER_STAGES = (
     "attn_norm", "q_proj", "k_proj", "v_proj", "q_rope", "k_rope", "attn", "attn_out",
     "resid_attn", "ffn_norm", "gate", "up", "act", "ffn_down", "out",
 )
+# The full-model flat layout: file stem -> GGUF tensor, in the order a streaming model reads them.
+FLAT_KINDS = (("Q", "attn_q"), ("K", "attn_k"), ("V", "attn_v"), ("O", "attn_output"),
+              ("G", "ffn_gate"), ("U", "ffn_up"), ("D", "ffn_down"))
+# A model testbench's combined dump: kind -> stage name; kinds 1-8 repeat per layer.
+DUMP_KINDS = {0: "embd", 1: "q_proj", 2: "k_proj", 3: "v_proj", 4: "q_rope", 5: "k_rope", 6: "attn",
+              7: "resid_attn", 8: "out", 9: "out_norm", 10: "logits"}
 HEAD_STAGES = {"q_proj", "k_proj", "v_proj", "q_rope", "k_rope", "attn"}
 # (output stage, input stage, weight tensor) of each weight matmul in a layer
 LAYER_MATMULS = (
@@ -172,6 +178,105 @@ class Reference:
 # ------------------------------------------------------------------ vector files
 def _write_hex(path: Path, a: np.ndarray) -> None:
     np.savetxt(path, a.astype("<f4").reshape(-1).view("<u4"), fmt="%08x")
+
+
+def write_model_vectors(model: GGUFModel, out_dir: Path, tokens: list[int]) -> dict[str, Any]:
+    """The full-model flat layout: every weight as Q8_0 blocks, plus the norms, RoPE tables and attention scale.
+
+    Written under <out_dir>/flat/ for a model that streams weights itself, rather than replaying one stage at a
+    time. Matrices are `[layer][row][block]`: `row` is an output feature, `block` a Q8_0 block of 32 input
+    features, and the layers are concatenated in order 0..n_layer-1 (`emb` and `out` are one matrix each).
+    `<kind>.qs.hex` has one line per block: 32 int8 values as one 64-hex-digit word with byte 0 in the least
+    significant position, the same packing as quant._words. `<kind>.d.hex` has the block's fp16 scale as four
+    hex digits. `norm_attn.hex` / `norm_ffn.hex` are the per-layer RMSNorm weights, `norm_out.hex` the final
+    one, `rope_cos.hex` / `rope_sin.hex` the RoPE tables for one row per token, `ascale.hex` the attention
+    scale 1/sqrt(head_dim), and `tokens.hex` the token ids, all as float32 bit patterns except tokens.
+    """
+    hp = model.hparams
+    flat = out_dir / "flat"
+    flat.mkdir(parents=True, exist_ok=True)
+    written: dict[str, Any] = {}
+
+    def q8(name: str) -> tuple[np.ndarray, np.ndarray]:
+        """(out, blocks, 32) int8 bytes and (out, blocks) fp16 bits; a Q8_0 tensor keeps its own blocks."""
+        t = model.tensors.get(name)
+        if t is None:
+            raise ToolError(f"{model.path.name} has no tensor {name!r}.")
+        if getattr(t, "tensor_type", None) == "Q8_0":
+            _, d, qs = quant._tensor_blocks(t)
+            return np.ascontiguousarray(qs), np.ascontiguousarray(d)
+        q, d = quant.quantize_q8_0(model.weight(name))
+        return q.view(np.uint8), d.astype(np.uint16)
+
+    def blocks(stem: str, parts: list[tuple[np.ndarray, np.ndarray]]) -> None:
+        qs = np.concatenate([p[0] for p in parts], axis=0)
+        d = np.concatenate([p[1] for p in parts], axis=0)
+        quant.write_blocks_hex(flat / stem, d, qs)
+        written[stem] = {"rows": int(qs.shape[0]), "blocks_per_row": int(qs.shape[1])}
+
+    for kind, tensor in FLAT_KINDS:
+        blocks(kind, [q8(f"blk.{L}.{tensor}.weight") for L in range(hp.n_layer)])
+    blocks("emb", [q8("token_embd.weight")])
+    blocks("out", [q8("output.weight")])
+
+    def f32(path: Path, values: Any) -> None:
+        _write_hex(path, np.asarray(values, np.float32).reshape(-1))
+
+    f32(flat / "norm_attn.hex", np.concatenate([model.weight(f"blk.{L}.attn_norm.weight") for L in range(hp.n_layer)]))
+    f32(flat / "norm_ffn.hex", np.concatenate([model.weight(f"blk.{L}.ffn_norm.weight") for L in range(hp.n_layer)]))
+    f32(flat / "norm_out.hex", model.weight("output_norm.weight"))
+    cos, sin = hm.rope_tables(max(len(tokens), 1), hp.n_rot, hp.rope_base)
+    f32(flat / "rope_cos.hex", cos)
+    f32(flat / "rope_sin.hex", sin)
+    f32(flat / "ascale.hex", np.float32(1.0 / np.sqrt(hp.head_dim)))
+    (flat / "tokens.hex").write_text("".join(f"{t & 0xFFFFFFFF:08x}\n" for t in tokens))
+
+    manifest = {
+        "model": model.path.name, "format": "flat model layout", "tokens": tokens,
+        "order": "[layer][row][block]; row is an output feature, block a Q8_0 block of 32 input features",
+        "blocks": written,
+        "norm_attn": hp.n_layer * hp.n_embd, "norm_ffn": hp.n_layer * hp.n_embd, "norm_out": hp.n_embd,
+        "rope": list(cos.shape), "head_dim": hp.head_dim,
+    }
+    (flat / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    return manifest
+
+
+def split_model_dump(path: Path, out_dir: Path) -> dict[str, int]:
+    """Split a model testbench's combined dump into the `<stage>.hex` files `compare` reads.
+
+    Each line is `kind layer pos addr data`: `kind` picks the stage (DUMP_KINDS), `layer` is 0..n_layer-1 for
+    the per-layer kinds and ignored for `embd`, `out_norm` and `logits`, `pos` and `addr` place the value, and
+    `data` is its float32 bit pattern in hex. Lines may arrive in any order; each stage is written
+    position-major, which is the order `compare` expects.
+    """
+    cells: dict[str, dict[tuple[int, int], str]] = {}
+    for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        f = s.split()
+        if len(f) != 5:
+            raise ToolError(f"{path.name}:{n}: expected `kind layer pos addr data`, got {s!r}.")
+        try:
+            kind, layer, pos, addr = (int(x) for x in f[:4])
+        except ValueError:
+            raise ToolError(f"{path.name}:{n}: kind, layer, pos and addr must be integers, got {s!r}.")
+        name = DUMP_KINDS.get(kind)
+        if name is None:
+            raise ToolError(f"{path.name}:{n}: unknown kind {kind}; known: {sorted(DUMP_KINDS)}.")
+        if kind not in (0, 9, 10):
+            name = f"L{layer}.{name}"
+        data = f[4].lower()
+        if not 1 <= len(data) <= 8 or any(c not in "0123456789abcdef" for c in data):
+            raise ToolError(f"{path.name}:{n}: data must be up to 8 hex digits, got {f[4]!r}.")
+        cells.setdefault(name, {})[(pos, addr)] = data.zfill(8)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    counts = {}
+    for name, c in cells.items():
+        (out_dir / f"{name}.hex").write_text("\n".join(c[k] for k in sorted(c)) + "\n")
+        counts[name] = len(c)
+    return counts
 
 
 def write_vectors(model: GGUFModel, out_dir: Path, tokens: list[int], n_generate: int,

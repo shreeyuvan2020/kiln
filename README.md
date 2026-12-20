@@ -176,7 +176,7 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
 | Verify | `check_syntax`, `simulate`, `build`, `signoff` (asic), `sweep` (asic), `shuttle_check` (asic) |
 | Analyse | `results`, `get_report`, `run_tcl` |
 | Hardware | `program_device` (needs `confirm=true`) |
-| Models (`[models]` extra) | `gguf_inspect`, `make_test_vectors`, `compare_vectors` |
+| Models (`[models]` extra) | `gguf_inspect`, `make_test_vectors`, `make_model_vectors`, `compare_vectors` |
 | Jobs | `job_status`, `cancel_job` |
 
 Long runs are background jobs: a call waits `wait_seconds` (default 45), then returns the result or
@@ -204,8 +204,14 @@ facts and a golden reference. Any Vivado device works; the Kria KV260 is the ref
 - `make_test_vectors`: a NumPy forward pass with llama.cpp's math writes every intermediate stage (`embd`,
   `L<i>.attn_norm`, `q_rope`, `act`, `logits`, ...) for every position to `<project>/vectors/` as `.npy` and
   `$readmemh`-ready `.hex`.
+- `make_model_vectors`: the flat layout a design that streams its own weights reads, rather than the per-stage
+  reference: `vectors/flat/<Q,K,V,O,G,U,D,emb,out>.qs.hex` (one Q8_0 block of 32 weights per line, byte 0 least
+  significant) with the block's fp16 scale in `.d.hex`, rows ordered `[layer][row][block]`, plus the RMSNorm weights,
+  the RoPE tables, the attention scale and the token ids. A Q8_0 tensor keeps its own blocks.
 - `compare_vectors`: reads the testbench's dumps from `build/sim/dump/<stage>.hex` (the directory `simulate` creates) and
-  names the first diverging stage with the worst elements.
+  names the first diverging stage with the worst elements. With `split_dump`, a single combined dump is split into those
+  files first: one `kind layer pos addr data` line per value, kind 0 `embd`, 1-8 `q_proj`, `k_proj`, `v_proj`, `q_rope`,
+  `k_rope`, `attn`, `resid_attn`, `out` (per layer), 9 `out_norm`, 10 `logits`, data the float32 bits in hex.
 
 Loop: write a block, `simulate` with a testbench that reads `../../vectors/*.hex` and dumps its outputs,
 `compare_vectors`, fix the earliest failing stage. The reference supports `llama`-architecture models in two modes:

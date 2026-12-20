@@ -28,7 +28,7 @@ from .jobs import MANAGER, Job, Step, new_id
 
 TOOLS: dict[str, Callable] = {}
 # The GGUF / test-vector tools need the optional `models` extra (gguf, numpy); the rest only need Vivado.
-MODEL_TOOLS = ("gguf_inspect", "make_test_vectors", "compare_vectors")
+MODEL_TOOLS = ("gguf_inspect", "make_test_vectors", "make_model_vectors", "compare_vectors")
 DEFAULT_WAIT = 45
 MAX_FILE_BYTES = 1_000_000
 PASS_RE = r"\bPASS(ED)?\b"
@@ -1003,7 +1003,43 @@ def make_test_vectors(
 
 
 @tool
-def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_tol: float = 1e-3) -> dict:
+def make_model_vectors(project: str, model: str, tokens: list[int] | None = None) -> dict:
+    """Write the full-model flat weight layout a streaming model (llm_model.v) reads, to <project>/vectors/flat/.
+
+    Unlike make_test_vectors, which records every per-stage intermediate, this is the layout a design that
+    streams weights itself needs. For each of Q, K, V, O, G, U, D (attention q/k/v/output, ffn gate/up/down) and
+    for emb (token_embd) and out (output), two files: <kind>.qs.hex, one line per Q8_0 block of 32 weights as a
+    64-hex-digit word with byte 0 least significant, and <kind>.d.hex, the block's fp16 scale. Rows are ordered
+    [layer][row][block], row being an output feature; emb and out are single matrices.
+
+    Also norm_attn.hex and norm_ffn.hex (the per-layer RMSNorm weights, [layer][dim]), norm_out.hex,
+    rope_cos.hex / rope_sin.hex (one row per token), ascale.hex (the attention scale 1/sqrt(head_dim)) and
+    tokens.hex, all float32 bit patterns except tokens. A Q8_0 tensor keeps its own blocks rather than being
+    dequantized and quantized again.
+
+    Beat format for the w_data[63:0] port, for the testbench: per block a scale beat (w_scale=1, w_data[15:0]
+    the fp16 scale, w_data[16]=0 for Q8_0) then four weight beats (w_scale=0, 8 bytes each little-endian,
+    w_last on the fourth beat of the row's last block), with the host holding a beat while w_ready=0.
+    """
+    from . import gguf_model, reference
+
+    p = Project.load(project)
+    m = gguf_model.open_model(_model_path(model))
+    if tokens is None:
+        tokens = [int(m.field("tokenizer.ggml.bos_token_id", 1))]
+    if not tokens:
+        raise ToolError("tokens must not be empty.")
+    if any(not 0 <= t < m.hparams.n_vocab for t in tokens):
+        raise ToolError(f"tokens must be within 0..{m.hparams.n_vocab - 1}.")
+    mf = reference.write_model_vectors(m, p.root / "vectors", list(tokens))
+    return {"ok": True, "dir": "vectors/flat", "model": mf["model"], "tokens": mf["tokens"],
+            "blocks": mf["blocks"], "rope": mf["rope"],
+            "files": sorted(f.name for f in (p.root / "vectors" / "flat").iterdir())}
+
+
+@tool
+def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_tol: float = 1e-3,
+                    split_dump: str = "") -> dict:
     """Compare a simulation's stage dumps with the reference vectors, in pipeline order, and report
     the first stage that diverges with its worst elements (position, index, head/dim).
 
@@ -1011,11 +1047,26 @@ def compare_vectors(project: str = "", actual_dir: str = "build/sim/dump", rel_t
     x/z become NaN) or <stage>.npy, named as in vectors/manifest.json. Stages may be missing, and a
     dump may cover only the first N positions. rel_tol is ||actual - expected|| / ||expected||:
     ~1e-3 for float32 hardware, ~1e-2 or looser for fp16 / fixed point.
+
+    `split_dump` names a combined dump to split into those files first: one `kind layer pos addr data`
+    line per value, kind 0 embd, 1-8 q_proj, k_proj, v_proj, q_rope, k_rope, attn, resid_attn, out (per
+    layer), 9 out_norm, 10 logits, data the float32 bits in hex. A full-model testbench writes one file
+    instead of one per stage.
     """
     from . import reference
 
     p = Project.load(project)
-    return reference.compare(p.root / "vectors", _file_in_project(p.root, actual_dir, allow_build=True), rel_tol)
+    d = _file_in_project(p.root, actual_dir, allow_build=True)
+    split = None
+    if split_dump:
+        src = _file_in_project(p.root, split_dump, allow_build=True)
+        if not src.is_file():
+            raise ToolError(f"No combined dump at {split_dump}.")
+        split = reference.split_model_dump(src, d)
+    res = reference.compare(p.root / "vectors", d, rel_tol)
+    if split is not None:
+        res["split"] = split
+    return res
 
 
 # ---------------------------------------------------------------------- jobs
