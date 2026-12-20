@@ -483,60 +483,69 @@ def resume_point(work: Path) -> str | None:
     return fallback
 
 
-def step_state_before(work: Path, step_id: str) -> Path | None:
-    """The state a named step ran with: `state_in.json` of that step's lowest-ordinal directory.
+def _step_dirs(work: Path, step_id: str) -> list[tuple[int, Path]]:
+    """(ordinal, directory) for each top-level run of `step_id`, oldest first.
 
-    `--from X` alone is not enough on a *finished* run: LibreLane's get_latest_file picks the newest
-    state_out.json by mtime, which on a complete run is the final state, so DRT would re-run on a routed,
-    filled ODB and fail placement with no legal site left for its diodes. The state X needs is the one X
-    started with, which is what X's own step directory records in state_in.json (equivalently the
-    state_out.json of the highest step before it).
+    A step can run more than once: a resume, or a `from_step` re-run, writes a new directory at
+    max(existing ordinal)+1, and the flow log keeps a line for each.
     """
     log = work / "runs" / RUN_TAG / "flow.log"
     if not log.is_file():
-        return None
-    dirs = []
+        return []
+    out = []
     for m in re.finditer(r"^Running '([^']+)' at '([^']+)'", log.read_text(errors="replace"), re.M):
         step, rel = m.group(1), m.group(2)
         parts = Path(rel).parts
         if step != step_id or len(parts) > 3:          # substeps share their parent's id space
             continue
         try:
-            ordinal = int(parts[-1].split("-", 1)[0])
+            out.append((int(parts[-1].split("-", 1)[0]), work / rel))
         except ValueError:
-            continue
-        dirs.append((ordinal, rel))
-    for _, rel in sorted(dirs):                        # a step can run twice (a resume); take the first
-        state = work / rel / "state_in.json"
+            pass
+    return sorted(out)
+
+
+def step_state_before(work: Path, step_id: str) -> Path | None:
+    """The state a named step ran with, from its newest directory that recorded one.
+
+    `--from X` alone is not enough on a *finished* run: LibreLane's get_latest_file picks the newest
+    state_out.json by mtime, which on a complete run is the final state, so DRT would re-run on a routed,
+    filled ODB and fail placement with no legal site left for its diodes. The state X needs is the one X
+    started with, which is what X's own step directory records in state_in.json.
+
+    The newest such directory, not the first: when the run was restarted from an earlier step with a changed
+    setting, X ran again on a different state, and the older directory still holds the state from before that
+    change. Handing the old one over would silently undo it.
+    """
+    for _, d in reversed(_step_dirs(work, step_id)):
+        state = d / "state_in.json"
         if state.is_file():
             return state
     return None
 
 
 def stale_steps(work: Path, step_id: str) -> list[Path]:
-    """Step directories a re-run from `step_id` makes stale: those after its first directory, plus final/.
+    """Step directories a re-run from `step_id` makes stale: those after its newest run, plus final/.
 
     LibreLane numbers a re-run from max(existing ordinal)+1, so `--from` on a finished run writes 77-… beside
     37-…76 and leaves the old `final/` in place. That doubles the disk, makes the report lookups ambiguous
     (the lowest ordinal is the old run), and lets a partial re-run report the previous run's signoff. The
     directories are removed once the state to resume from has been copied out.
+
+    The cut is the newest run of the step, matching `step_state_before`: cutting at the first one would delete
+    the state that the newest restart produced and hand over the stale one instead.
     """
+    dirs = _step_dirs(work, step_id)
+    if not dirs:
+        return []
+    cut = None
+    for ordinal, d in reversed(dirs):
+        if (d / "state_in.json").is_file():
+            cut = ordinal
+            break
+    if cut is None:
+        cut = dirs[-1][0]                             # no state recorded: cut after the newest run anyway
     run = work / "runs" / RUN_TAG
-    if not run.is_dir():
-        return []
-    ordinals = []
-    for m in re.finditer(r"^Running '([^']+)' at '([^']+)'", (run / "flow.log").read_text(errors="replace"), re.M) \
-            if (run / "flow.log").is_file() else []:
-        step, rel = m.group(1), m.group(2)
-        parts = Path(rel).parts
-        if step == step_id and len(parts) <= 3:
-            try:
-                ordinals.append(int(parts[-1].split("-", 1)[0]))
-            except ValueError:
-                pass
-    if not ordinals:
-        return []
-    first = min(ordinals)
     out = []
     for d in run.iterdir():
         if not d.is_dir() or not d.name[:1].isdigit():
@@ -545,7 +554,7 @@ def stale_steps(work: Path, step_id: str) -> list[Path]:
             n = int(d.name.split("-", 1)[0])
         except ValueError:
             continue
-        if n > first:
+        if n > cut:
             out.append(d)
     final = run / "final"
     if final.is_dir():

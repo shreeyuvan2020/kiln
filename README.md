@@ -154,6 +154,17 @@ then runs in its `nix-shell`, which also provides `iverilog`. Or start the serve
   at KLayout's GDS and render, and DRC and LVS are not run (`results.signoff.not_run` says so).
 - **gf180mcuD.** No SRAM macros yet and no KLayout DRC deck, so DRC is Magic's only. Its 5 V cells are slower (the
   counter template runs at 50 MHz).
+- **Caravel (chipIgnite) wrapper.** A `user_project_wrapper` for the slot needs the template's own DEF and PDN, not
+  the flow's defaults. `FP_DEF_TEMPLATE` must be the stripped `fixed_dont_change/user_project_wrapper.def`: the full
+  `def/user_project_wrapper.def` still holds `user_proj_example`, and `Odb.ApplyDEFTemplate` fails with `[ODB-0421]`
+  on its unknown library cell. `FP_TEMPLATE_MATCH_MODE` must be `"permissive"` when the RTL has power pins, since
+  `FP_TEMPLATE_COPY_POWER_PINS` in strict mode rejects a design with supply bterms. The default PDN grid interleaves
+  every VDD and GND net, which does not match the slot's fixed grid, so give `PDN_CFG` its own script with separate
+  `add_pdn_stripe -nets $VDD_NETS` and `-nets $GND_NETS` calls, the second offset by half a pitch; otherwise
+  `OpenROAD.IRDropReport` reports PSM-0069 connectivity errors and the ring fails precheck's XOR. Set
+  `STA_THREADS: 2`: unset, LibreLane runs one OpenROAD per STA corner in parallel, which is nine processes on a
+  sky130A design and can exhaust a 31 GB machine. `shuttle_check` cannot see the fixed power ring — `cf precheck xor`
+  is the real perimeter check.
 - Not applicable: VHDL, `out_of_context`, `program_device`, `run_tcl`, `sim_unisim`.
 
 ## Tools

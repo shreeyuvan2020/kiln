@@ -353,6 +353,28 @@ def test_stale_steps_are_what_a_from_step_rerun_replaces(env):
     assert asic.stale_steps(work, "OpenROAD.NeverRan") == []
 
 
+def test_a_step_rerun_twice_hands_over_the_newest_state(env):
+    """A restart from an earlier step re-runs X on a new state; a later from_step X must use that one."""
+    work = env / "build" / "librelane"
+    run = work / "runs" / "run"
+    run.mkdir(parents=True)
+    (run / "flow.log").write_text(
+        "Running 'OpenROAD.DetailedRouting' at 'runs/run/48-openroad-detailedrouting'…\n"
+        "Running 'OpenROAD.STAPostPNR' at 'runs/run/55-openroad-stapostpnr'…\n"
+        "Running 'OpenROAD.DetailedRouting' at 'runs/run/70-openroad-detailedrouting'…\n"
+        "Running 'OpenROAD.STAPostPNR' at 'runs/run/77-openroad-stapostpnr'…\n")
+    for d in ("48-openroad-detailedrouting", "55-openroad-stapostpnr", "70-openroad-detailedrouting",
+              "77-openroad-stapostpnr", "final"):
+        (run / d).mkdir()
+    (run / "48-openroad-detailedrouting" / "state_in.json").write_text('{"before": "old"}')
+    (run / "70-openroad-detailedrouting" / "state_in.json").write_text('{"before": "new"}')
+
+    # the newest run of DRT, not the first: the older one predates the restart that changed its input
+    assert asic.step_state_before(work, "OpenROAD.DetailedRouting") == run / "70-openroad-detailedrouting" / "state_in.json"
+    stale = [d.name for d in asic.stale_steps(work, "OpenROAD.DetailedRouting")]
+    assert stale == ["77-openroad-stapostpnr", "final"]      # the newest DRT run and everything before it stay
+
+
 @needs_librelane
 def test_build_from_step_reruns_one_step_of_a_finished_run(env):
     """Re-running DRT with a changed setting must cost one step, and must load DRT's own state."""
